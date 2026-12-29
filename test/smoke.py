@@ -133,3 +133,20 @@ packed = run(compile_mlir(rom), reader, "firrtl-attributes")
 expect(b"hw.aggregate_constant" in packed, False)
 expect(b'hw.constant 73786976294838206463 : i130' in packed, True)
 expect(b'rhdl.memory = "table"' in run(compile_mlir(packed), opt), True)
+
+# An always-high clock has no rising edge. Only the event operand is
+# inactive, the data use still reads one and a second clock still drives.
+clocks = b"""
+hw.module @ConstClock(in %d: i8, in %clk: !seq.clock, out high: i1, out init: i8, out live: i8) {
+  %constant = seq.const_clock high
+  %level = seq.from_clock %constant
+  %r = seq.firreg %d clock %constant preset 33 : i8
+  %live = seq.firreg %d clock %clk : i8
+  hw.output %level, %r, %live : i1, i8, i8
+}
+"""
+prepared = run(compile_mlir(clocks), reader, "arc-presets")
+expect(b"seq.const_clock high" in prepared, True)
+expect(b"seq.const_clock low" in prepared, True)
+expect(b"clock %clk" in prepared, True)
+expect(run(compile_mlir(prepared), reader, "arc-presets"), b"")

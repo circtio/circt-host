@@ -59,3 +59,11 @@ register power-on presets and named constant ROMs. It uses the typed
 operations to recover these properties, so changes in SSA numbering
 cannot retarget them. Invalid encodings or incompatible targets fail
 compilation. The SDK then verifies the resulting assembly with `circt-opt`.
+
+## Prepare Arcilator state
+
+The `arc-presets` command adapts a private copy of the verified design.
+It packs array registers with power-on values into integers. It also
+prevents a directly tied-high clock from triggering a register or memory
+on the first evaluation. Data reads of that clock still return one.
+The command returns an empty stream when no change is needed.
