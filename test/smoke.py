@@ -93,3 +93,43 @@ expect(lowered[:4], b"ML\xefR")
 assembly = run(lowered, opt)
 if b"cf.cond_br" not in assembly or b"scf.if" in assembly:
     raise AssertionError(f"SCF conversion failed: {assembly!r}")
+
+# Restore properties that ordinary FIRRTL lowering cannot express. Start with
+# bytecode to ensure this works independently of the assembly printer's format.
+annotated = b"""
+hw.module @Register(in %clk: !seq.clock, in %d: i8, out q: i8)
+    attributes {sv.attributes = [#sv.attribute<"circt_rb_param_v1_5_8_WIDTH">]} {
+  %r = seq.firreg %d clock %clk {sv.attributes = [#sv.attribute<"keep">,
+      #sv.attribute<"circt_rb_preset_v1_8_a5">]} : i8
+  hw.output %r : i8
+}
+hw.module @Top(in %clk: !seq.clock, in %d: i8, out q: i8) {
+  %q = hw.instance "capture" @Register(clk: %clk: !seq.clock, d: %d: i8) -> (q: i8)
+  hw.output %q : i8
+}
+"""
+restored = run(compile_mlir(annotated), reader, "firrtl-attributes")
+assembly = run(compile_mlir(restored), opt)
+expect(b'circt_rb_' in assembly, False)
+expect(b'#sv.attribute<"keep">' in assembly, True)
+expect(b'preset 165' in assembly, True)
+expect(assembly.count(b'WIDTH: i5 = 8'), 2)
+for bad_value in (b"7_1", b"8_1a5", b"8_x", b"8_"):
+    bad = annotated.replace(b"8_a5", bad_value)
+    failure = subprocess.run([reader, "firrtl-attributes"], input=bad, capture_output=True)
+    expect(failure.returncode, 1)
+    expect(b"preset" in failure.stderr, True)
+
+# Keep element order and high bits even when packed words straddle limbs.
+rom = b"""
+hw.module @Lookup(in %address: i1, out data: i65) {
+  %c = hw.aggregate_constant [1 : i65, -1 : i65] : !hw.array<2xi65>
+  %table = hw.wire %c {sv.attributes = [#sv.attribute<"circt_rb_rom_v1_table">]} : !hw.array<2xi65>
+  %r = hw.array_get %table[%address] : !hw.array<2xi65>, i1
+  hw.output %r : i65
+}
+"""
+packed = run(compile_mlir(rom), reader, "firrtl-attributes")
+expect(b"hw.aggregate_constant" in packed, False)
+expect(b'hw.constant 73786976294838206463 : i130' in packed, True)
+expect(b'rhdl.memory = "table"' in run(compile_mlir(packed), opt), True)

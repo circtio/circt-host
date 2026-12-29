@@ -18,12 +18,14 @@
 #include <mlir-c/IR.h>
 #include <mlir-c/Pass.h>
 
+#include <charconv>
 #include <cstdint>
 #include <initializer_list>
 #include <iostream>
 #include <iterator>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -368,6 +370,8 @@ void project(MlirOperation root, int count, char **names, bool synth = false) {
   mlirOperationDestroy(copy);
 }
 #include "rewrite.h"
+#include "firrtl_rom.h"
+#include "firrtl_attributes.h"
 #include "arc_probes.h"
 #include "arc_presets.h"
 #include "initializers.h"
@@ -408,6 +412,8 @@ int main(int argc, char **argv) {
     auto root = mlirModuleGetOperation(mod);
     if (string(argv[1]) == "inspect")
       inspect(root);
+    else if (string(argv[1]) == "firrtl-attributes")
+      FirrtlAttributes::apply(root);
     else if (string(argv[1]) == "arc-presets")
       ArcPreset::prepare(root);
 #ifdef RHDL_IMPORT_PASSES

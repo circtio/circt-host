@@ -49,3 +49,13 @@ origins. The simulation backend creates its own executable model.
 
 The [Ruby adapter in circt-core](https://github.com/circtio/circt-rb/tree/main/gems/circt-core)
 builds and caches these same sources on demand. This standalone build does not change the adapter or its cache.
+
+## Restore Ruby elaboration metadata
+
+After FIRRTL lowering, the Ruby SDK sends the HW module through
+`circt-host firrtl-attributes` when it contains SDK annotations. This
+command restores specialized parameter values on modules and instances,
+register power-on presets and named constant ROMs. It uses the typed
+operations to recover these properties, so changes in SSA numbering
+cannot retarget them. Invalid encodings or incompatible targets fail
+compilation. The SDK then verifies the resulting assembly with `circt-opt`.
