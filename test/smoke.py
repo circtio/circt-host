@@ -98,7 +98,8 @@ if b"cf.cond_br" not in assembly or b"scf.if" in assembly:
 # bytecode to ensure this works independently of the assembly printer's format.
 annotated = b"""
 hw.module @Register(in %clk: !seq.clock, in %d: i8, out q: i8)
-    attributes {sv.attributes = [#sv.attribute<"circt_rb_param_v1_5_8_WIDTH">]} {
+    attributes {sv.attributes = [#sv.attribute<"circt_rb_param_v1_5_8_WIDTH">,
+                                #sv.attribute<"circt_rb_param_v1_s4_9_OFFSET">]} {
   %r = seq.firreg %d clock %clk {sv.attributes = [#sv.attribute<"keep">,
       #sv.attribute<"circt_rb_preset_v1_8_a5">]} : i8
   hw.output %r : i8
@@ -114,6 +115,7 @@ expect(b'circt_rb_' in assembly, False)
 expect(b'#sv.attribute<"keep">' in assembly, True)
 expect(b'preset 165' in assembly, True)
 expect(assembly.count(b'WIDTH: i5 = 8'), 2)
+expect(assembly.count(b'OFFSET: si4 = -7'), 2)
 for bad_value in (b"7_1", b"8_1a5", b"8_x", b"8_"):
     bad = annotated.replace(b"8_a5", bad_value)
     failure = subprocess.run([reader, "firrtl-attributes"], input=bad, capture_output=True)
@@ -133,6 +135,13 @@ packed = run(compile_mlir(rom), reader, "firrtl-attributes")
 expect(b"hw.aggregate_constant" in packed, False)
 expect(b'hw.constant 73786976294838206463 : i130' in packed, True)
 expect(b'rhdl.memory = "table"' in run(compile_mlir(packed), opt), True)
+tagged_rom = rom.replace(
+    b'[#sv.attribute<"circt_rb_rom_v1_table">]', b'[#sv.attribute<"keep">, #sv.attribute<"circt_rb_rom_v1_table">]')
+tagged = run(compile_mlir(tagged_rom), reader, "firrtl-attributes")
+verified = run(compile_mlir(tagged), opt)
+expect(b'#sv.attribute<"keep">' in verified, True)
+expect(b'rhdl.memory = "table"' in verified, True)
+expect(b'circt_rb_rom_v1_' in verified, False)
 
 # An always-high clock has no rising edge. Only the event operand is
 # inactive, the data use still reads one and a second clock still drives.

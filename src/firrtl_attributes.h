@@ -10,7 +10,7 @@ class FirrtlAttributes : private HostRewriter {
 
   // Values are encoded as "<decimal width>_<hex bits>". Parse 64-bit limbs
   // directly so a wide register or a packed RAM image remains exact.
-  MlirAttribute integer(std::string_view data, int64_t expected = -1) {
+  MlirAttribute integer(std::string_view data, int64_t expected = -1, bool isSigned = false) {
     auto sep = data.find('_');
     if (sep == data.npos)
       fail("missing bit width");
@@ -33,7 +33,8 @@ class FirrtlAttributes : private HostRewriter {
     }
     if ((bits % 64) && (words.back() >> (bits % 64)))
       fail("value exceeds bit width");
-    return mlirIntegerAttrGetFromWords(mlirIntegerTypeGet(ctx, bits), words.size(), words.data());
+    auto type = isSigned ? mlirIntegerTypeSignedGet(ctx, bits) : mlirIntegerTypeGet(ctx, bits);
+    return mlirIntegerAttrGetFromWords(type, words.size(), words.data());
   }
 
   void preset(MlirOperation op, std::string_view data) {
@@ -49,13 +50,18 @@ class FirrtlAttributes : private HostRewriter {
 
   MlirAttribute parameter(MlirOperation op, std::string_view data) {
     label = "FIRRTL parameter";
+    // A negative Ruby binding is signed. A signless parameter with the
+    // same bits (for example a mask) must retain its non-negative value.
+    bool isSigned = !data.empty() && data.front() == 's';
+    if (isSigned)
+      data.remove_prefix(1);
     auto sep = data.find('_');
     if (sep != data.npos)
       sep = data.find('_', sep + 1);
     if (kind(op) != "hw.module" || sep == data.npos || sep + 1 == data.size())
       fail("expected a named module parameter");
     auto name = data.substr(sep + 1);
-    auto value = integer(data.substr(0, sep));
+    auto value = integer(data.substr(0, sep), -1, isSigned);
     return hwParamDeclAttrGet(mlirStringRefCreate(name.data(), name.size()),
                               mlirAttributeGetType(value), value);
   }

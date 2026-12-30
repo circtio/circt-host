@@ -44,8 +44,13 @@ class FirrtlRom : private HostRewriter {
     auto data = create("hw.constant", mlirAttributeGetType(packed), {}, {attr("value", packed)});
     auto id = mlirStringAttrGet(ctx, stringRef(name));
     auto rom = create("hw.bitcast", array, {result(data)}, {attr("rhdl.memory", id)});
-    mlirValueReplaceAllUsesOfWith(result(anchor), result(rom));
-    erase(anchor);
+    // Non-SDK annotations such as "keep" still target the named wire.
+    if (mlirAttributeIsNull(mlirOperationGetAttributeByName(anchor, stringRef("sv.attributes")))) {
+      mlirValueReplaceAllUsesOfWith(result(anchor), result(rom));
+      erase(anchor);
+    } else {
+      mlirOperationSetOperand(anchor, 0, result(rom));
+    }
     if (mlirOpOperandIsNull(mlirValueGetFirstUse(result(constant))))
       erase(constant);
   }

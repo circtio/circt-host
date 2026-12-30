@@ -157,8 +157,8 @@ void attrs(MlirOperation op) {
     auto key = str(mlirIdentifierStr(a.name));
     field(key);
     if (key == "parameters" && mlirAttributeIsAArray(a.attribute)) {
-      // Parameter names are symbols, and the declared width matters even
-      // when an integer attribute has a negative assembly spelling.
+      // Only recover a bit pattern from negative assembly spellings for
+      // non-signed parameters. Explicitly signed integers keep their sign.
       number(3);
       auto n = mlirArrayAttrGetNumElements(a.attribute);
       number(n);
@@ -169,7 +169,7 @@ void attrs(MlirOperation op) {
         field(str(hwParamDeclAttrGetName(param)));
         auto t = hwParamDeclAttrGetType(param);
         auto value = hwParamDeclAttrGetValue(param);
-        number(mlirTypeIsAInteger(t) ? mlirIntegerTypeGetWidth(t) : 0);
+        number(mlirTypeIsAInteger(t) && !mlirIntegerTypeIsSigned(t) ? mlirIntegerTypeGetWidth(t) : 0);
         field(mlirAttributeIsNull(value) ? "" : attribute(value));
       }
     } else if (mlirAttributeIsAArray(a.attribute)) {
