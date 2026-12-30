@@ -3,6 +3,7 @@ import io
 import struct
 import subprocess
 import sys
+from pathlib import Path
 
 opt, reader, importer = sys.argv[1:]
 register = b"""
@@ -172,3 +173,43 @@ expect(run(compile_mlir(array_register), reader, "arc-presets"), b"")
 initialized = array_register.replace(b"clock %clk :", b"clock %clk preset 42 :")
 packed = run(compile_mlir(initialized), reader, "arc-presets")
 expect(b"preset 42 : i32" in run(compile_mlir(packed), opt), True)
+
+# Source dialects are inspected before canonicalization erases conditional
+# connections and memory ports. The compact view deliberately omits the DAG.
+
+tools = Path(opt).parent
+fir = b"""
+FIRRTL version 5.1.0
+circuit Table :
+  public module Table :
+    input clk : Clock
+    input idx : UInt<2>
+    output y : SInt<12>
+    cmem words : SInt<12>[4]
+    read mport r = words[idx], clk
+    connect y, r @[Table.scala 11:6]
+"""
+source = run(fir, tools / "firtool", "--format=fir", "--parse-only", "--mlir-print-debuginfo")
+full = run(source, reader, "inspect-source")
+expect(b"CIRCT-SOURCE-1" in full, True)
+expect(b"chirrtl.combmem" in full, True)
+expect(b"Table.scala" in full, True)
+compact = run(compile_mlir(source), reader, "inspect-source-modules")
+expect(b"CIRCT-SOURCE-MODULES-1" in compact, True)
+expect(b"firrtl.module" in compact, True)
+expect(b"chirrtl.combmem" in compact, False)
+expect(b"Table.scala" in compact, True)
+
+sv = b"""
+module Flop(input logic c, input logic [7:0] d, output logic [7:0] q);
+  always_ff @(posedge c) q <= ~d;
+endmodule
+"""
+source = run(sv, tools / "circt-verilog", "--format=sv", "--ir-moore", "--mlir-print-debuginfo", "-")
+bytecode = compile_mlir(source)
+full = run(bytecode, reader, "inspect-source")
+compact = run(bytecode, reader, "inspect-source-modules")
+for op in [b"moore.module", b"moore.procedure", b"moore.detect_event", b"moore.nonblocking_assign"]:
+    expect(op in full and op in compact, True)
+expect(b"moore.not" in full, True)
+expect(b"moore.not" in compact, False)

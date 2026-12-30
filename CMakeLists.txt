@@ -25,7 +25,7 @@ message(STATUS "Using CIRCT at ${CIRCT_ROOT}")
 # conversions need three extra libraries which the reader must not link.
 set(headers mlir-c/IR.h mlir-c/Pass.h mlir-c/BuiltinAttributes.h
             mlir-c/BuiltinTypes.h mlir-c/Dialect/ControlFlow.h)
-foreach(dialect HW Comb Arc Seq SV LLHD Moore Synth Debug Verif)
+foreach(dialect HW Comb Arc Seq SV LLHD Moore FIRRTL CHIRRTL Synth Debug Verif)
   list(APPEND headers "circt-c/Dialect/${dialect}.h")
   list(APPEND dialects "CIRCTCAPI${dialect}")
 endforeach()

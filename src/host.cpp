@@ -4,6 +4,8 @@
 // of the verified module, not the on-disk executable format.
 #include <circt-c/Dialect/Arc.h>
 #include <circt-c/Dialect/Comb.h>
+#include <circt-c/Dialect/CHIRRTL.h>
+#include <circt-c/Dialect/FIRRTL.h>
 #include <circt-c/Dialect/Debug.h>
 #include <circt-c/Dialect/Verif.h>
 #include <circt-c/Dialect/HW.h>
@@ -121,9 +123,9 @@ void origins(MlirLocation loc, std::vector<Span> &out, string name = {}) {
   }
 }
 
-void spans(MlirOperation op) {
+void spans(MlirLocation loc) {
   std::vector<Span> values;
-  origins(mlirOperationGetLocation(op), values);
+  origins(loc, values);
   number(values.size());
   for (const auto &span : values) {
     field(span.file);
@@ -208,7 +210,7 @@ class ModuleView {
   void operation(MlirOperation op) {
     field(kind(op));
     field(location(op));
-    spans(op);
+    spans(mlirOperationGetLocation(op));
     attrs(op);
     auto inputs = mlirOperationGetNumOperands(op);
     number(inputs);
@@ -377,6 +379,7 @@ void project(MlirOperation root, int count, char **names, bool synth = false) {
 #include "initializers.h"
 #include "lower_processes.h"
 #include "resolve_signals.h"
+#include "source_view.h"
 } // namespace
 
 int main(int argc, char **argv) {
@@ -389,6 +392,7 @@ int main(int argc, char **argv) {
                  mlirGetDialectHandle__llhd__(), mlirGetDialectHandle__synth__(),
                  mlirGetDialectHandle__debug__(), mlirGetDialectHandle__verif__(),
                  mlirGetDialectHandle__cf__(), mlirGetDialectHandle__moore__(),
+                 mlirGetDialectHandle__firrtl__(), mlirGetDialectHandle__chirrtl__(),
                  mlirGetDialectHandle__arith__(), mlirGetDialectHandle__func__(),
                  mlirGetDialectHandle__scf__()})
     mlirDialectHandleLoadDialect(d, ctx);
@@ -412,6 +416,10 @@ int main(int argc, char **argv) {
     auto root = mlirModuleGetOperation(mod);
     if (string(argv[1]) == "inspect")
       inspect(root);
+    else if (string(argv[1]) == "inspect-source")
+      SourceView().inspect(root);
+    else if (string(argv[1]) == "inspect-source-modules")
+      SourceView().summarize(root);
     else if (string(argv[1]) == "firrtl-attributes")
       FirrtlAttributes::apply(root);
     else if (string(argv[1]) == "arc-presets")
