@@ -150,3 +150,16 @@ expect(b"seq.const_clock high" in prepared, True)
 expect(b"seq.const_clock low" in prepared, True)
 expect(b"clock %clk" in prepared, True)
 expect(run(compile_mlir(prepared), reader, "arc-presets"), b"")
+
+# FIRRTL also emits vector registers without a power-on value. Leave
+# these unmodified, as there is no preset that needs packing.
+array_register = b"""
+hw.module @ArrayReg(in %d: !hw.array<4xi8>, in %clk: !seq.clock, out q: !hw.array<4xi8>) {
+  %r = seq.firreg %d clock %clk : !hw.array<4xi8>
+  hw.output %r : !hw.array<4xi8>
+}
+"""
+expect(run(compile_mlir(array_register), reader, "arc-presets"), b"")
+initialized = array_register.replace(b"clock %clk :", b"clock %clk preset 42 :")
+packed = run(compile_mlir(initialized), reader, "arc-presets")
+expect(b"preset 42 : i32" in run(compile_mlir(packed), opt), True)

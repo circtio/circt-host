@@ -76,7 +76,7 @@ public:
         if (name == "seq.const_clock")
           changed |= ArcPreset(op).suppressStartupEdge();
         else if (name == "seq.firreg" && hwTypeIsAArrayType(mlirValueGetType(result(op))) &&
-                 !mlirAttributeIsNull(get(op, "preset")))
+                 !mlirAttributeIsNull(mlirOperationGetAttributeByName(op, stringRef("preset"))))
           registers.push_back(op);
       }
     }
