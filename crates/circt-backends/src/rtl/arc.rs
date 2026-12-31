@@ -12,15 +12,48 @@ use std::process::Command;
 pub(super) const FLATTEN: &str =
     "builtin.module(hw-flatten-modules{hw-inline-public hw-inline-with-state})";
 
-fn llc(arc: &Path) -> Result<PathBuf> {
-    // Prefer LLVM from the same release as the IR producer.
-    let sibling = fs::canonicalize(arc)
-        .map_err(|e| e.to_string())?
-        .with_file_name("llc");
-    if sibling.is_file() {
-        Ok(sibling)
-    } else {
-        Toolchain::find("llc")
+struct ObjectCompiler {
+    name: &'static str,
+    program: PathBuf,
+    flags: &'static [&'static str],
+}
+
+impl ObjectCompiler {
+    fn native(arc: &Path) -> Result<Self> {
+        Self::for_target(arc, std::env::consts::OS, std::env::consts::ARCH)
+    }
+
+    fn for_target(arc: &Path, os: &str, arch: &str) -> Result<Self> {
+        // The macOS release's llc only contains the X86 backend. Arcilator
+        // can run via Rosetta, but the client loads an arm64 shared object.
+        if (os, arch) == ("macos", "aarch64") {
+            return Ok(Self {
+                name: "clang",
+                program: "/usr/bin/clang".into(),
+                flags: &[
+                    "-target",
+                    "arm64-apple-macosx15.0",
+                    "-Wno-override-module",
+                    "-c",
+                    "-fPIC",
+                    "-O2",
+                ],
+            });
+        }
+
+        // Prefer LLVM from the same release as the IR producer.
+        let sibling = fs::canonicalize(arc)
+            .map_err(|e| e.to_string())?
+            .with_file_name("llc");
+        Ok(Self {
+            name: "llc",
+            program: if sibling.is_file() {
+                sibling
+            } else {
+                Toolchain::find("llc")?
+            },
+            flags: &["-filetype=obj", "-O2", "-relocation-model=pic"],
+        })
     }
 }
 
@@ -30,9 +63,10 @@ pub(super) fn identity(design: &Design, tools: &mut Map<String, Value>) -> Resul
         "arcilator".into(),
         command(Command::new(&arc).arg("--version"))?.into(),
     );
-    let version = command(Command::new(llc(&arc)?).arg("--version"))?;
+    let compiler = ObjectCompiler::native(&arc)?;
+    let version = command(Command::new(compiler.program).arg("--version"))?;
     tools.insert(
-        "llc".into(),
+        compiler.name.into(),
         version
             .lines()
             .take(4)
@@ -252,20 +286,13 @@ pub(super) fn build(design: &Design, work: &Path, output: &Path, projected: Vec<
         .ok_or_else(|| unsupported(format!("Missing ARC state for {}", design.top())))?;
     let body = model(design, layout, reset.as_deref().unwrap_or_default())?;
     wrapper(work, design.interface(), &body)?;
-    let mut llvm = Command::new(llc(&arc)?);
-    // The pinned LLVM distribution runs under Rosetta on Apple Silicon.
-    // The object will be linked and loaded by the arm64 client process.
-    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        llvm.arg("-mtriple=arm64-apple-macosx15.0");
-    }
-    command(llvm.current_dir(work).args([
-        "-filetype=obj",
-        "-O2",
-        "-relocation-model=pic",
-        "model.ll",
-        "-o",
-        "model.o",
-    ]))?;
+    let compiler = ObjectCompiler::native(&arc)?;
+    command(
+        Command::new(compiler.program)
+            .current_dir(work)
+            .args(compiler.flags)
+            .args(["model.ll", "-o", "model.o"]),
+    )?;
     command(
         Command::new("c++")
             .args(["-std=c++17", "-fPIC", "-O2", "-shared"])
@@ -275,4 +302,45 @@ pub(super) fn build(design: &Design, work: &Path, output: &Path, projected: Vec<
             .arg(output),
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apple_silicon_compiles_ir_with_the_native_xcode_driver() {
+        let compiler = ObjectCompiler::for_target(Path::new("unused"), "macos", "aarch64").unwrap();
+        assert_eq!(compiler.name, "clang");
+        assert_eq!(compiler.program, Path::new("/usr/bin/clang"));
+        assert_eq!(
+            compiler.flags,
+            [
+                "-target",
+                "arm64-apple-macosx15.0",
+                "-Wno-override-module",
+                "-c",
+                "-fPIC",
+                "-O2",
+            ]
+        );
+    }
+
+    #[test]
+    fn linux_and_intel_macos_prefer_the_pinned_llc() {
+        let dir = tempfile::tempdir().unwrap();
+        let arc = dir.path().join("arcilator");
+        let llc = dir.path().join("llc");
+        fs::write(&arc, "").unwrap();
+        fs::write(&llc, "").unwrap();
+        for os in ["linux", "macos"] {
+            let compiler = ObjectCompiler::for_target(&arc, os, "x86_64").unwrap();
+            assert_eq!(compiler.name, "llc");
+            assert_eq!(compiler.program, llc.canonicalize().unwrap());
+            assert_eq!(
+                compiler.flags,
+                ["-filetype=obj", "-O2", "-relocation-model=pic"]
+            );
+        }
+    }
 }

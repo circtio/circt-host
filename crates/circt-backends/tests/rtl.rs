@@ -99,6 +99,15 @@ fn compile_and_drive(design: &Design, backend: &str) {
     let identity = rtl::tools(design, backend).unwrap();
     assert!(identity.contains_key(backend));
     assert_eq!(identity["bridge"].as_str().unwrap().len(), 64);
+    if backend == "arcilator" {
+        let (compiler, unused) = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            ("clang", "llc")
+        } else {
+            ("llc", "clang")
+        };
+        assert!(identity[compiler].as_str().unwrap().contains("version"));
+        assert!(!identity.contains_key(unused));
+    }
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("compiled.so");
     rtl::build(design, backend, dir.path(), &out).unwrap();
