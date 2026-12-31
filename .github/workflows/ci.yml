@@ -12,7 +12,7 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - name: Install pinned CIRCT shared tools
@@ -31,8 +31,35 @@ jobs:
           bin="$(dirname "$tool")"
           echo "$bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$bin/../lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-      - name: Build the reader and import executables
+          echo "CIRCT_ROOT=$(dirname "$bin")" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_DIR=$GITHUB_WORKSPACE/target" >> "$GITHUB_ENV"
+          echo "CIRCT_HOST_BIN=$GITHUB_WORKSPACE/target/debug" >> "$GITHUB_ENV"
+      - name: Build native library and isolated workers
         run: |
-          cmake -S . -B build
-          cmake --build build --parallel 2
+          cargo build --locked --workspace
+          cargo test --locked --workspace
+          cargo fmt --check -p circt-sys -p circt-mlir -p circt-worker
+          cargo clippy --locked -p circt-sys -p circt-mlir -p circt-worker --all-targets -- -D warnings
+      - name: Check the public C ABI and the worker link boundary
+        run: |
+          set -euo pipefail
+          for example in abi design; do
+            cc -Wall -Wextra -Werror -Iinclude "test/$example.c" -L"$CIRCT_HOST_BIN" \
+              -lcirctio -Wl,-rpath,"$CIRCT_HOST_BIN" -o "$RUNNER_TEMP/$example"
+            "$RUNNER_TEMP/$example" "$CIRCT_HOST_BIN"
+          done
+          # The client library must load even on a machine without LLVM.
+          deps="$(readelf -d "$CIRCT_HOST_BIN/libcirctio.so")"
+          if grep -E 'NEEDED.*lib(CIRCT|LLVM|MLIR)' <<< "$deps"; then exit 1; fi
+          deps="$(readelf -d "$CIRCT_HOST_BIN/circt-host")"
+          if grep -E 'NEEDED.*CAPI(Conversion|Transforms|Firtool)' <<< "$deps"; then exit 1; fi
+      - name: Check the installation and compatibility protocols
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+          cmake --build build
           ctest --test-dir build --output-on-failure
+          cmake --install build --prefix "$RUNNER_TEMP/install"
+      - name: Confirm generated C API declarations match the pinned release
+        run: |
+          cargo install --locked --version 0.71.1 bindgen-cli
+          crates/circt-sys/regenerate.sh --check

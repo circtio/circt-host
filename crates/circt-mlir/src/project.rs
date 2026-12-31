@@ -1,0 +1,109 @@
+use crate::{ir::*, rewrite::Rewriter, Module, Result};
+use std::collections::HashSet;
+
+impl Module<'_> {
+    /// Each request owns its input. Keep only the requested HW modules and
+    /// verify all symbol references before writing the response.
+    pub fn project(self, names: &[String], synth: bool) -> Result<Vec<u8>> {
+        let keep: HashSet<_> = names.iter().map(String::as_str).collect();
+        for module in module_ops(self.op()) {
+            if !keep.is_empty() && !keep.contains(module.name("sym_name")?.as_str()) {
+                module.erase()?;
+            } else if synth && module.is("hw.module") {
+                for op in module.operations() {
+                    match op.kind() {
+                        "comb.divu" | "comb.divs" | "comb.modu" | "comb.mods" => lower_divider(op)?,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        self.verify("Invalid CIRCT projection")?;
+        Ok(if synth {
+            self.bytecode()
+        } else {
+            self.assembly()
+        })
+    }
+
+    pub fn export_modules(self) -> Result<Vec<u8>> {
+        for definition in definitions(self.op()) {
+            definition.remove_attr("sym_visibility");
+        }
+        self.project(&[], false)
+    }
+}
+
+/// CombToSynth handles at most ten unknown input bits for division. Express
+/// restoring division in Comb first so the same synthesis pass works for
+/// variable operands of arbitrary width.
+fn lower_divider(op: Op<'_>) -> Result<()> {
+    let rw = Rewriter::new(op, "Comb divider");
+    let width = integer_width(op.result().ty())
+        .filter(|&w| w > 0 && w < (1 << 24) - 1)
+        .ok_or_else(|| rw.error("expected a nonempty integer"))?;
+    let signed = op.kind().ends_with('s');
+    let modulo = op.kind().starts_with("comb.mod");
+    let zero = rw.constant(width, 0)?;
+    let comb = |kind, bits, args: &[_]| rw.value(kind, rw.integer(bits), args, &[]);
+    let negate_if = |sign, x| {
+        let negated = comb("comb.sub", width, &[zero, x])?;
+        comb("comb.mux", width, &[sign, negated, x])
+    };
+    let (mut lhs, mut rhs) = (op.operand(0), op.operand(1));
+    let mut sign = rw.extract(lhs, width - 1, 1)?;
+    if signed {
+        let right_sign = rw.extract(rhs, width - 1, 1)?;
+        lhs = negate_if(sign, lhs)?;
+        rhs = negate_if(right_sign, rhs)?;
+        if !modulo {
+            sign = comb("comb.xor", 1, &[sign, right_sign])?;
+        }
+    }
+
+    // One extra bit records a borrow. Append a 1 to the quotient for each
+    // successful subtraction, otherwise restore the previous dividend.
+    let divisor = comb("comb.concat", width + 1, &[rw.constant(1, 0)?, rhs])?;
+    let mut remainder = zero;
+    let mut quotient = None;
+    let one = rw.constant(1, 1)?;
+    for i in (0..width).rev() {
+        let shifted = comb(
+            "comb.concat",
+            width + 1,
+            &[remainder, rw.extract(lhs, i, 1)?],
+        )?;
+        let diff = comb("comb.sub", width + 1, &[shifted, divisor])?;
+        let borrow = rw.extract(diff, width, 1)?;
+        remainder = comb(
+            "comb.mux",
+            width,
+            &[
+                borrow,
+                rw.extract(shifted, 0, width)?,
+                rw.extract(diff, 0, width)?,
+            ],
+        )?;
+        if !modulo {
+            let bit = comb("comb.xor", 1, &[borrow, one])?;
+            quotient = Some(match quotient {
+                None => bit,
+                Some(top) => comb("comb.concat", width - i, &[top, bit])?,
+            });
+        }
+    }
+    let mut result = quotient.unwrap_or(remainder);
+    if signed {
+        result = negate_if(sign, result)?;
+    }
+    // The SDK's two-state profile defines both division and modulus by 0 as 0.
+    let unit = rw.constant(width + 1, 1)?;
+    let minus_one = comb("comb.sub", width + 1, &[divisor, unit])?;
+    result = comb(
+        "comb.mux",
+        width,
+        &[rw.extract(minus_one, width, 1)?, zero, result],
+    )?;
+    op.result().replace(result);
+    op.erase()
+}
