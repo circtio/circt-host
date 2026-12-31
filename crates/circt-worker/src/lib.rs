@@ -77,6 +77,7 @@ pub fn read(args: &[String], input: Vec<u8>) -> Result<Vec<u8>> {
         "resolve-signals" => module.resolve_signals(&args[1..]),
         "attach-presets" => module.attach_presets(),
         "arc-presets" => module.arc_presets(),
+        "stub-modules" => module.stub_modules(&args[1..]),
         "tap-ports" => module.tap_ports(&args[1..]),
         "firrtl-attributes" => module.firrtl_attributes(),
         "inspect-source" => module.inspect_source(false),

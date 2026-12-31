@@ -511,7 +511,13 @@ unsafe extern "C" {
     pub fn mlirRegionCreate() -> MlirRegion;
 }
 unsafe extern "C" {
+    pub fn mlirRegionDestroy(region: MlirRegion);
+}
+unsafe extern "C" {
     pub fn mlirRegionGetFirstBlock(region: MlirRegion) -> MlirBlock;
+}
+unsafe extern "C" {
+    pub fn mlirRegionAppendOwnedBlock(region: MlirRegion, block: MlirBlock);
 }
 unsafe extern "C" {
     pub fn mlirRegionTakeBody(target: MlirRegion, source: MlirRegion);

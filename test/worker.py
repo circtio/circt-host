@@ -35,7 +35,7 @@ def command(data, name, *args, fail=None):
         return
     if res.returncode != 0:
         raise AssertionError((argv, res.stderr))
-    if baseline and exe != 'circt-worker':
+    if baseline and exe != 'circt-worker' and name != 'stub-modules':
         expect(run(data, baseline / exe, name, *args), res.stdout, name)
     return res.stdout
 
@@ -274,5 +274,26 @@ command(hw, 'unknown', fail=b'Unknown CIRCT host operation')
 command(b'not MLIR', 'inspect', fail=b'Unable to read verified CIRCT module')
 command(hw, 'lower-firrtl', fail=b'FIRRTL')
 command(magic + b'bad', 'lower-firrtl', fail=b'Unable to read verified CIRCT module')
-expect(len(seen), 17, 'covered commands')
+# Replace only the body, keeping ports, hierarchy and the source signature.
+stub_source = b"""hw.module @Leaf<WIDTH: i32 = 8>(in %a : i1, in %d : i8, out ack : i1, out q : i8) {
+    %negated = comb.xor %d, %d : i8
+    hw.output %a, %negated : i1, i8
+}"""
+stub = command(stub_source, 'stub-modules', 'Leaf', '2', 'ack', 'signal', 'a', 'q', 'value', '91')
+require(b'@Leaf<WIDTH: i32 = 8>', stub)
+require(b'hw.constant 91 : i8', stub)
+require(b'hw.output %a,', stub)
+assert b'comb.xor' not in stub
+run(stub, tools / 'circt-opt')
+require(b'hw.constant false', command(stub_source, 'stub-modules', 'Leaf', '0'))
+for args, error in [
+        (('Leaf', '1'), b'Incomplete stub output'),
+        (('Missing', '0'), b'Unknown stub module'),
+        (('Leaf', '1', 'missing', 'value', '1'), b'Unknown stub output'),
+        (('Leaf', '1', 'q', 'signal', 'missing'), b'Unknown stub input'),
+        (('Leaf', '1', 'q', 'signal', 'a'), b'Stub type mismatch'),
+        (('Leaf', '1', 'q', 'value', '256'), b'Invalid stub literal'),
+        (('Leaf', '1', 'q', 'value', '0 : i8'), b'Invalid stub literal')]:
+    command(stub_source, 'stub-modules', *args, fail=error)
+expect(len(seen), 18, 'covered commands')
 print('Verified FIRRTL parity and all 15 compatibility commands.')

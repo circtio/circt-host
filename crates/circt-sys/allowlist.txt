@@ -187,7 +187,9 @@ mlirPassManagerAddOwnedPass
 mlirPassManagerCreate
 mlirPassManagerDestroy
 mlirPassManagerRunOnOp
+mlirRegionAppendOwnedBlock
 mlirRegionCreate
+mlirRegionDestroy
 mlirRegionGetFirstBlock
 mlirRegionTakeBody
 mlirStringAttrGet

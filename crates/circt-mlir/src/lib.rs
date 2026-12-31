@@ -15,6 +15,7 @@ mod process;
 mod project;
 mod rewrite;
 mod signals;
+mod stubs;
 
 pub type Result<T> = std::result::Result<T, String>;
 
