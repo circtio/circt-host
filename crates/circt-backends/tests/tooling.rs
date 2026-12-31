@@ -96,12 +96,23 @@ fn flags_can_be_replaced_without_duplicates() {
         json!([
             "arcilator",
             "a.mlir",
+            "--no-generate-driver",
             "--split-funcs-threshold=202",
             "--state-file=layout.json",
             "-o",
             "a.ll"
         ])
     );
+    let explicit = rtl::request(
+        &tools(),
+        "rtl.arcilator-command",
+        json!({
+            "mlir_path":"a.mlir","out_path":"a.ll","state_file":"layout.json",
+            "extra_args":["--no-generate-driver","--split-funcs-threshold=202"]
+        }),
+    )
+    .unwrap();
+    assert_eq!(args, explicit);
 }
 
 #[test]
