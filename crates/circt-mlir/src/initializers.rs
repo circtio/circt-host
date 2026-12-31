@@ -2,13 +2,22 @@
 //! A one-shot assignment initializes state. It does not add another driver.
 use crate::{ir::*, rewrite::Rewriter, string, sys::*, Module, Result};
 use std::collections::HashSet;
+mod ports;
 
 const INITIAL: &str = "rhdl.initial";
 
 impl Module<'_> {
-    pub fn materialize_initializers(mut self) -> Result<Vec<u8>> {
+    pub fn materialize_initializers(self) -> Result<Vec<u8>> {
+        self.materialize_initializers_in(None)
+    }
+
+    pub fn materialize_initializers_in(mut self, source: Option<&str>) -> Result<Vec<u8>> {
+        let declarations = source.and_then(ports::Declarations::read);
         let mut initialized = false;
         for module in self.op().operations().filter(|op| op.is("moore.module")) {
+            if let Some(decls) = &declarations {
+                decls.check(module)?;
+            }
             for proc in module.operations().filter(|op| op.is("moore.procedure")) {
                 collect_writes(proc)?;
             }

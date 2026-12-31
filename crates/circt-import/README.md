@@ -100,8 +100,15 @@ Keep the complete report together when saving or replaying facts.
 
 Direct compilation runs Moore through the pinned HW lowering, preserving
 explicit startup assignments through register inference. The shared
-backend normalizes LLHD and records the passes. For mixed inputs the
-compiler takes a version 1 YAML or JSON manifest or discovers sources
+backend normalizes LLHD and records the passes. The pinned Moore reader
+can drop an initializer written on an ANSI output declaration such as
+`output reg q = 1'b1`. Direct compilation rejects an omitted initializer
+when the typed output variable points at that declaration in the primary
+source file. This check cannot cover every include, macro expansion or
+remapped location. Use `read_verilog` for source raising to retain the
+Slang initializer, or write `initial q = 1'b1` for direct compilation.
+
+For mixed inputs the compiler takes a version 1 YAML or JSON manifest or discovers sources
 near an input file. GHDL analyzes libraries and specializes selected
 entities before Verilog compilation. A caller-supplied output directory
 retains the staged sources and frontend MLIR. Without it the staging

@@ -52,7 +52,9 @@ pub fn worker(args: &[String], input: Vec<u8>) -> Result<Vec<u8>> {
 pub fn import(args: &[String], input: Vec<u8>) -> Result<Vec<u8>> {
     match args[0].as_str() {
         "lower-scf" => Context::new()?.parse(input)?.lower_scf(),
-        "materialize-initializers" => Context::new()?.parse(input)?.materialize_initializers(),
+        "materialize-initializers" => Context::new()?
+            .parse(input)?
+            .materialize_initializers_in(args.get(1).map(String::as_str)),
         _ => read(args, input),
     }
 }

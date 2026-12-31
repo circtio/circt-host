@@ -127,3 +127,61 @@ fn mixed_manifest_compiles_the_actual_staged_sources() {
     assert_eq!(output.design(&tools).unwrap().top(), "Unit");
     assert!(output.mlir.contains("comb.xor"));
 }
+
+#[test]
+#[ignore = "requires pinned CIRCT tools and built host worker"]
+fn reject_only_erased_initializers_at_output_declaration_locations() {
+    use circt_import::{verilog_mlir, Toolchain, VerilogMlirRequest};
+    let tools = Toolchain::new(std::env::var("CIRCT_HOST_BIN").unwrap());
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("output ports.sv");
+    let output = temp.path().join("out.mlir");
+    let request = VerilogMlirRequest {
+        verilog_path: source.clone(),
+        out_path: output.clone(),
+        tool: None,
+        extra_args: vec!["--top=Probe".into()],
+    };
+    for decl in ["q=1'b1", "q /* comment */ // marker\n = 1'b1"] {
+        let text = format!(
+            "module Probe(input clk,d,\n output reg {decl}); always @(posedge clk) q<=d; endmodule"
+        );
+        std::fs::write(&source, text).unwrap();
+        let rejected = verilog_mlir(&tools, &request).unwrap();
+        assert!(!rejected.success);
+        assert!(
+            rejected.stderr.contains("output ports.sv:2:"),
+            "{}",
+            rejected.stderr
+        );
+        assert!(
+            rejected.stderr.contains("initializer on output port 'q'"),
+            "{}",
+            rejected.stderr
+        );
+        assert!(!output.exists());
+    }
+    // Matching names in comments and other, unelaborated modules don't
+    // implicate this declaration. Neither do ordinary parameter defaults.
+    std::fs::write(
+        &source,
+        r#"
+module Other(input clk,d, output reg q = 1'b1);
+  always @(posedge clk) q<=d;
+endmodule
+module Probe #(parameter INIT = 1'b1)(input clk,d, output reg q /* = INIT */ // =1
+);
+  initial q = INIT;
+  always @(posedge clk) q<=d;
+endmodule"#,
+    )
+    .unwrap();
+    let valid = verilog_mlir(&tools, &request).unwrap();
+    assert!(valid.success, "{}", valid.stderr);
+    assert!(valid.stdout.contains("preset 1"));
+    assert!(!valid.stdout.contains("loc("));
+    std::fs::write(&source,"module Probe #(parameter INIT = 1'b1)(input clk,d, output reg q /* = 1 */); always @(posedge clk) q<=d & INIT; endmodule").unwrap();
+    let plain = verilog_mlir(&tools, &request).unwrap();
+    assert!(plain.success, "{}", plain.stderr);
+    assert!(!plain.stdout.contains("preset"));
+}

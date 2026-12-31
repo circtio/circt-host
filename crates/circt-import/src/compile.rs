@@ -93,15 +93,18 @@ impl Pipeline {
         Ok(output.stdout)
     }
 
-    fn host(&mut self, tools: &Toolchain, op: &str, data: &[u8]) -> Result<Vec<u8>> {
-        let result = tools.host(op, &[] as &[&str], data);
+    fn host(&mut self, tools: &Toolchain, op: &str, args: &[&str], data: &[u8]) -> Result<Vec<u8>> {
+        let result = tools.host(op, args, data);
         if op != "materialize-initializers" || !matches!(&result, Ok(data) if data.is_empty()) {
             let exe = if op == "attach-presets" {
                 "circt-host"
             } else {
                 "circt-host-import"
             };
-            self.record(&tools.bin().join(exe).to_string_lossy(), &[op]);
+            self.record(
+                &tools.bin().join(exe).to_string_lossy(),
+                &[&[op][..], args].concat(),
+            );
         }
         result
     }
@@ -123,18 +126,22 @@ impl Pipeline {
                 }
             })
             .collect();
-        parse.push(source);
+        // The worker checks the original output declaration if Moore erased
+        // a port initializer. Keep these internal locations even when the
+        // caller wants the final HW assembly without debug information.
+        parse.retain(|arg| !arg.starts_with("--mlir-print-debuginfo"));
+        parse.extend(["--mlir-print-debuginfo", source]);
         let mut data = self.run(tool, &parse, &[])?;
         // Catch the signal/register relationship between register inference
         // and canonicalization. Skip the extra passes for ordinary hardware.
-        let llhd = self.host(tools, "materialize-initializers", &data)?;
+        let llhd = self.host(tools, "materialize-initializers", &[source], &data)?;
         if !llhd.is_empty() {
             let wrapped = self.run(
                 "circt-opt",
                 &["--llhd-wrap-procedural-ops", "--emit-bytecode"],
                 &llhd,
             )?;
-            let flow = self.host(tools, "lower-scf", &wrapped)?;
+            let flow = self.host(tools, "lower-scf", &[], &wrapped)?;
             let mut passes = vec!["--llhd-inline-calls", "--symbol-dce"];
             if parse.contains(&"--sroa") {
                 passes.push("--sroa");
@@ -146,7 +153,7 @@ impl Pipeline {
                 "--emit-bytecode",
             ]);
             let inferred = self.run("circt-opt", &passes, &flow)?;
-            data = self.host(tools, "attach-presets", &inferred)?;
+            data = self.host(tools, "attach-presets", &[], &inferred)?;
         }
         let mut flags = vec!["--format=mlir", "--ir-hw"];
         for arg in args {
