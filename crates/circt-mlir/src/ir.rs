@@ -100,7 +100,7 @@ impl Module<'_> {
         Op::wrap(self.root())
     }
 
-    pub fn link_wrapper(&mut self, wrapper: Vec<u8>) -> Result<()> {
+    pub fn link_wrapper(self, wrapper: Vec<u8>) -> Result<Vec<u8>> {
         let extra = self
             .context
             .parse(wrapper)
@@ -115,7 +115,7 @@ impl Module<'_> {
         unsafe {
             mlirBlockAppendOwnedOperation(mlirModuleGetBody(self.raw), mlirOperationClone(found.0))
         };
-        self.verify("Invalid CIRCT projection")
+        self.project(&[], false)
     }
 }
 

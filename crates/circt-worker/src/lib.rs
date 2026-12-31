@@ -68,9 +68,7 @@ pub fn read(args: &[String], input: Vec<u8>) -> Result<Vec<u8>> {
         let n = wrapper_offset(args, input.len()).ok_or("Invalid wrapper offset")?;
         let mut source = input;
         let wrapper = source.split_off(n);
-        let mut module = ctx.parse(source)?;
-        module.link_wrapper(wrapper)?;
-        return Ok(module.assembly());
+        return ctx.parse(source)?.link_wrapper(wrapper);
     }
     let module: Module<'_> = ctx.parse(input)?;
     match args[0].as_str() {

@@ -93,8 +93,12 @@ impl Module<'_> {
 // startup edge. Ignore it only on event operands, preserving all data uses.
 fn suppress_startup_edge(op: Op<'_>) -> Result<bool> {
     let rw = Rewriter::new(op, "Arcilator state initialization");
-    let low =
-        unsafe { mlirAttributeParseGet(rw.ctx, string("#seq<clock_constant low> : !seq.clock")) };
+    let low = unsafe {
+        mlirAttributeParseGet(
+            rw.ctx,
+            string(c"#seq<clock_constant low> : !seq.clock".to_bytes()),
+        )
+    };
     if low.ptr.is_null() {
         return Err(rw.error("cannot construct constant clock"));
     }
