@@ -47,6 +47,8 @@ pinned tools before verifying any new design.
 
 On Apple Silicon, install Rosetta for the pinned x86-64 tools. Build the
 client library for the local process and only the workers for Intel.
+The pinned `llc` supports x86. Arcilator uses the native Clang from
+Xcode Command Line Tools to compile generated LLVM IR for arm64.
 
 ~~~sh
 export PATH="$CIRCT_ROOT/bin:$PATH"

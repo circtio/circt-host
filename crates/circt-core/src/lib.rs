@@ -57,7 +57,23 @@ impl Context {
                     .map_err(|e| format!("CIRCT {command} failed\n{e}"));
             }
             "optimize" => return optimize(&self.tools, data),
+            "check-tools" => {
+                if !matches!(data, b"mlir" | b"firrtl" | b"builder") {
+                    return Err("Expected mlir, firrtl or builder".into());
+                }
+                Toolchain::tool("circt-opt")?;
+                if data != b"mlir" {
+                    Toolchain::tool("firtool")?;
+                }
+                return Ok(Vec::new());
+            }
             "verify" => return self.tools.verify(data),
+            "verified" => {
+                let bytes = self.tools.verify(data)?;
+                let mut reply = fingerprint(data, &bytes).into_bytes();
+                reply.extend_from_slice(&bytes);
+                return Ok(reply);
+            }
             "version" => return Ok(RELEASE.as_bytes().to_vec()),
             _ => {}
         }
@@ -72,7 +88,7 @@ impl Context {
             name if name.starts_with("raise.") => raise::request(name, value)?,
             name if name.starts_with("rtl.") => rtl::request(&self.tools, name, value)?,
             "capabilities" => {
-                json!({"protocol":1,"release":RELEASE,"builder":true,"import":cfg!(feature="import")})
+                json!({"protocol":1,"release":RELEASE,"verification":true,"builder":true,"import":cfg!(feature="import")})
             }
             _ => return Err(format!("Unsupported compiler operation {op}")),
         };

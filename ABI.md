@@ -44,10 +44,12 @@ bytecode, interface and hierarchy.
 | Context operation | Input | Output |
 | --- | --- | --- |
 | `version` | Empty | Pinned CIRCT release string |
-| `capabilities` | `{}` | Request protocol, release, construction and import support |
+| `capabilities` | `{}` | Request protocol, release, verification, construction and import support |
 | `specialize` | [Child-first hierarchy](https://github.com/circtio/circt-contracts/blob/main/schemas/specialization.schema.json) | `names` array with stable module identities |
 | `build` | Construction batch | Annotated `firrtl`, source `files` and inferred `latches` |
+| `check-tools` | UTF-8 `mlir`, `firrtl` or `builder` | Empty result on success. Optional when a client needs separate toolchain errors. |
 | `verify` | MLIR text or bytecode | Verified bytecode |
+| `verified` | MLIR text or bytecode | The 64 ASCII hex digits of the design fingerprint followed by the verified bytecode |
 | `import.*` and `raise.*` | [Source-specific requests](crates/circt-import/README.md) | Typed source recovery data or compiled hardware |
 
 | Design operation | Input | Output |
@@ -66,9 +68,9 @@ bytecode, interface and hierarchy.
 | `plan` | `backend` and `target`, optional `abi`, `options` and `model_id` | RHDP v1 bytes |
 | `build-model` | `backend` and `target`, optional `cache`, `debug`, `files` and `options` | UTF-8 model directory |
 
-Optional fields are members of a JSON object. Omit the entire payload
-where no fields are required. Frontends should use these documented
-operations. Worker protocols, temporary paths and compiler-internal
+Pass zero bytes for entries marked Empty. Structured requests take JSON,
+including the literal `{}` for `capabilities`. Optional fields are members of
+a JSON object. Frontends should use these documented operations. Worker protocols, temporary paths and compiler-internal
 commands may change independently.
 
 ## Saved models
@@ -91,6 +93,10 @@ strings to preserve wide values. `step` drives all named clocks low,
 evaluates, then drives them high and commits together. `evaluate`,
 `commit` and `reset` can also be submitted separately. Stop at the first
 error. Earlier events keep their effects.
+
+A model manifest lists the capabilities of the underlying runtime. The
+shared session exposes the event operations above. Use the runtime API
+or the Ruby session for waveform tracing.
 
 ## Regenerate the header
 
