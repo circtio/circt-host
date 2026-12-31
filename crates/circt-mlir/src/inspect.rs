@@ -61,8 +61,14 @@ impl Records {
     /// Preserve both sides of calls and the enclosing name, including
     /// locations fused by optimization. No parsing of assembly is needed.
     fn spans(&mut self, loc: MlirLocation) -> Result<()> {
+        self.spans_with_outputs(loc, &[])
+    }
+
+    fn spans_with_outputs(&mut self, loc: MlirLocation, outputs: &[MlirLocation]) -> Result<()> {
         let mut spans = Vec::new();
-        let mut stack = vec![(loc, None)];
+        let mut stack = Vec::with_capacity(outputs.len() + 1);
+        stack.extend(outputs.iter().rev().map(|&loc| (loc, None)));
+        stack.push((loc, None));
         // SAFETY: Location storage is immutable and owned by the live context.
         unsafe {
             while let Some((loc, name)) = stack.pop() {
@@ -165,10 +171,21 @@ impl Records {
         })
     }
 
-    fn hw_operation(&mut self, op: Op<'_>) -> Result<()> {
+    fn hw_operation(
+        &mut self,
+        op: Op<'_>,
+        outputs: &HashMap<MlirValue, Vec<MlirLocation>>,
+    ) -> Result<()> {
         self.field(op.kind())?;
         self.field(loc_text(op.loc()))?;
-        self.spans(op.loc())?;
+        // Only a single-result operation has an unambiguous set of
+        // assignments. Instance results are resolved through child scopes.
+        let sites = if op.results().len() == 1 {
+            outputs.get(&op.result().0).map(Vec::as_slice)
+        } else {
+            None
+        };
+        self.spans_with_outputs(op.loc(), sites.unwrap_or_default())?;
         self.hw_attrs(op)?;
         self.list(op.operands(), Self::value_id)?;
         self.list(op.results(), |out, v| {
@@ -223,7 +240,26 @@ impl Records {
             .ok_or("Inconsistent hw.module block arguments")?;
         self.values
             .extend(body.args().enumerate().map(|(i, v)| (v.0, i)));
-        self.list(body.ops(), Self::hw_operation)
+        // Keep the assignment sites of shared expressions. CSE preserves
+        // the HW port locations but can discard all except the first
+        // location on the operation feeding those ports.
+        let mut outputs = HashMap::new();
+        if let Some(locs) = module.attr("result_locs") {
+            if let Some(terminator) = body.ops().find(|op| op.is("hw.output")) {
+                for (value, attr) in terminator.operands().zip(elements(locs)?) {
+                    // SAFETY: Both the location and its backing attribute
+                    // belong to the live module. Check the kind before casting.
+                    let loc = unsafe {
+                        if !mlirAttributeIsALocation(attr) {
+                            return Err("Expected HW result location".into());
+                        }
+                        mlirLocationFromAttribute(attr)
+                    };
+                    outputs.entry(value.0).or_insert_with(Vec::new).push(loc);
+                }
+            }
+        }
+        self.list(body.ops(), |out, op| out.hw_operation(op, &outputs))
     }
 
     fn source_type(&mut self, ty: MlirType) -> Result<()> {

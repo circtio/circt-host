@@ -173,6 +173,14 @@ expect(run(compile_mlir(array_register), reader, "arc-presets"), b"")
 initialized = array_register.replace(b"clock %clk :", b"clock %clk preset 42 :")
 packed = run(compile_mlir(initialized), reader, "arc-presets")
 expect(b"preset 42 : i32" in run(compile_mlir(packed), opt), True)
+# A Verilog preset must be a constant at time zero. CIRCT 1.162 puts
+# packed assignment patterns on an intermediate net, which is not yet
+# driven when the register is initialized. Preserve tied clocks here.
+expect(run(compile_mlir(clocks), reader, "verilog-presets"), b"")
+expect(run(compile_mlir(array_register), reader, "verilog-presets"), b"")
+verilog = run(compile_mlir(initialized), reader, "verilog-presets")
+expect(run(compile_mlir(verilog), opt), run(compile_mlir(packed), opt))
+expect(run(compile_mlir(verilog), reader, "verilog-presets"), b"")
 
 # Source dialects are inspected before canonicalization erases conditional
 # connections and memory ports. The compact view deliberately omits the DAG.

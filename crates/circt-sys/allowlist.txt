@@ -58,6 +58,7 @@ mlirAttributeIsADenseI32Array
 mlirAttributeIsADictionary
 mlirAttributeIsAFlatSymbolRef
 mlirAttributeIsAInteger
+mlirAttributeIsALocation
 mlirAttributeIsAString
 mlirAttributeIsAType
 mlirAttributeParseGet
@@ -129,6 +130,7 @@ mlirLocationFileLineColRangeGetEndLine
 mlirLocationFileLineColRangeGetFilename
 mlirLocationFileLineColRangeGetStartColumn
 mlirLocationFileLineColRangeGetStartLine
+mlirLocationFromAttribute
 mlirLocationFusedGet
 mlirLocationFusedGetLocations
 mlirLocationFusedGetNumLocations

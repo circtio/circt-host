@@ -50,11 +50,14 @@ impl Stage {
         }
     }
     pub fn run(args: &[String], path: &str) -> Self {
+        Self::run_with_input(args, path, &[])
+    }
+    fn run_with_input(args: &[String], path: &str, input: &[u8]) -> Self {
         let tool = &args[0];
         let mut result = Self::completed(tool, path);
         result.command = Some(shell_join(args));
         let command = Toolchain::tool(tool)
-            .and_then(|exe| Toolchain::capture(Command::new(exe).args(&args[1..]), &[]));
+            .and_then(|exe| Toolchain::capture(Command::new(exe).args(&args[1..]), input));
         match command {
             Ok(output) => {
                 result.success = output.status.success();
@@ -145,7 +148,7 @@ impl Export {
         args.extend(self.extra_args.iter().cloned());
         args
     }
-    fn run(&self) -> Stage {
+    fn run(&self, tools: &Toolchain) -> Stage {
         if Path::new(&self.tool)
             .file_name()
             .and_then(|name| name.to_str())
@@ -159,7 +162,21 @@ impl Export {
             failed.command = Some(shell_join(std::slice::from_ref(&self.tool)));
             return failed;
         }
-        Stage::run(&self.command(), &self.out_path)
+        let mut args = self.command();
+        if args.iter().any(|a| a == "--format=mlir") && Path::new(&self.mlir_path).is_file() {
+            let prepared = std::fs::read(&self.mlir_path)
+                .map_err(|e| format!("{}: {e}", self.mlir_path))
+                .and_then(|bytes| tools.verilog_presets(&bytes));
+            match prepared {
+                Err(e) => return Stage::failed(&self.tool, &self.out_path, e),
+                Ok(Some(input)) => {
+                    args[1] = "-".into();
+                    return Stage::run_with_input(&args, &self.out_path, &input);
+                }
+                Ok(None) => {}
+            }
+        }
+        Stage::run(&args, &self.out_path)
     }
 }
 
@@ -191,13 +208,13 @@ pub(super) fn arcilator(input: &str, layout: &str, output: &str, extra: &[String
     args
 }
 
-pub(super) fn request(op: &str, data: Value) -> Result<Value> {
+pub(super) fn request(tools: &Toolchain, op: &str, data: Value) -> Result<Value> {
     match op {
         "rtl.export" | "rtl.export-command" => {
             let params: Export =
                 serde_json::from_value(data).map_err(|e| format!("Invalid firtool export: {e}"))?;
             if op == "rtl.export" {
-                serde_json::to_value(params.run())
+                serde_json::to_value(params.run(tools))
             } else {
                 serde_json::to_value(params.command())
             }
@@ -217,7 +234,21 @@ pub(super) fn request(op: &str, data: Value) -> Result<Value> {
     .map_err(|e| e.to_string())
 }
 
-pub(super) fn verilog(input: &[u8], extra_args: &[String]) -> Result<Vec<u8>> {
+impl Toolchain {
+    /// Only the export copy gets scalar storage. The original model keeps
+    /// its packed arrays for inspection, memory recognition and replay.
+    pub fn verilog_presets(&self, input: &[u8]) -> Result<Option<Vec<u8>>> {
+        if std::str::from_utf8(input)
+            .is_ok_and(|s| !s.contains("preset") || !s.contains("seq.firreg"))
+        {
+            return Ok(None);
+        }
+        let packed = self.host("verilog-presets", &[] as &[&str], input)?;
+        Ok((!packed.is_empty()).then_some(packed))
+    }
+}
+
+pub(super) fn verilog(tools: &Toolchain, input: &[u8], extra_args: &[String]) -> Result<Vec<u8>> {
     let args = Export {
         tool: firtool(),
         mlir_path: "-".into(),
@@ -227,16 +258,17 @@ pub(super) fn verilog(input: &[u8], extra_args: &[String]) -> Result<Vec<u8>> {
         extra_args: extra_args.to_vec(),
     }
     .command();
+    let packed = tools.verilog_presets(input)?;
     Toolchain::run(
         Command::new(Toolchain::tool("firtool")?).args(&args[1..]),
-        input,
+        packed.as_deref().unwrap_or(input),
     )
 }
 
 impl Design {
     /// Emit Verilog for the selected top and all reachable definitions.
     pub fn verilog(&self, extra_args: &[String]) -> Result<Vec<u8>> {
-        verilog(&self.projected()?, extra_args)
+        verilog(self.tools(), &self.projected()?, extra_args)
     }
 
     /// Return the private, flattened HW/Seq input used by the native Arcilator

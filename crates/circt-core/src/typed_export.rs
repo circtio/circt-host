@@ -92,6 +92,14 @@ pub(super) fn export(tools: &Toolchain, value: Value) -> Result<Value, String> {
     let mut output = run("firtool", &flags, &generated.firrtl)?;
     if presets && format == "--ir-hw" {
         let bytes = tools.host("firrtl-attributes", &[] as &[&str], output.as_bytes())?;
+        let bytes = if matches!(
+            target,
+            Target::SystemVerilog | Target::VerilogMlir | Target::ObjectModel
+        ) {
+            tools.verilog_presets(&bytes)?.unwrap_or(bytes)
+        } else {
+            bytes
+        };
         output = String::from_utf8(bytes).map_err(|e| e.to_string())?;
     }
     if past && format == "--ir-hw" && target != Target::HwMlir {

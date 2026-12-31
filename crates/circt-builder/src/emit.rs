@@ -222,6 +222,14 @@ impl<'a> Emitter<'a> {
         definitions: &'a IndexMap<String, Interface>,
         meta: &'a mut Metadata,
     ) -> Self {
+        // Specialization and CSE can combine an output expression with a
+        // subtree of another assignment. Give each result its own durable
+        // source location on the port as well as on the FIRRTL connect.
+        let origins = m
+            .assigns
+            .iter()
+            .filter_map(|a| Some((a.target.clone(), a.origin.clone()?)))
+            .collect();
         Self {
             m,
             top,
@@ -235,7 +243,7 @@ impl<'a> Emitter<'a> {
             ports: HashMap::new(),
             drivers: HashSet::new(),
             assigns: IndexMap::new(),
-            origins: HashMap::new(),
+            origins,
             instances: Vec::new(),
             state: IndexMap::new(),
             read_clocks: HashMap::new(),
@@ -301,6 +309,10 @@ impl<'a> Emitter<'a> {
     }
 
     pub fn loc(&mut self, origin: Option<&Origin>) -> String {
+        Self::emit_loc(self.meta, origin)
+    }
+
+    fn emit_loc(meta: &mut Metadata, origin: Option<&Origin>) -> String {
         let Some((file, line)) = origin else {
             return String::new();
         };
@@ -312,7 +324,7 @@ impl<'a> Emitter<'a> {
         {
             return String::new();
         }
-        self.meta.files.insert(file.clone());
+        meta.files.insert(file.clone());
         format!(" @[{file} {line}:1]")
     }
 
@@ -399,7 +411,12 @@ impl<'a> Emitter<'a> {
             } else {
                 "input"
             };
-            writeln!(&mut self.lines, "    {dir} {id}: {ty}").unwrap();
+            let loc = if port.direction == Direction::Out && port.aggregate.is_none() {
+                Self::emit_loc(self.meta, self.origins.get(raw))
+            } else {
+                String::new()
+            };
+            writeln!(&mut self.lines, "    {dir} {id}: {ty}{loc}").unwrap();
         }
         Ok(())
     }
@@ -415,10 +432,6 @@ impl<'a> Emitter<'a> {
             self.widths
                 .entry(assignment.target.clone())
                 .or_insert(self.m.exprs[assignment.expr].width());
-            if let Some(origin) = &assignment.origin {
-                self.origins
-                    .insert(assignment.target.clone(), origin.clone());
-            }
         }
         let mut aliases = IndexSet::new();
         for instance in &self.m.instances {

@@ -39,7 +39,7 @@ def command(data, name, *args, fail=None):
         return
     if res.returncode != 0:
         raise AssertionError((argv, res.stderr))
-    if baseline and exe != 'circt-worker' and name not in ('stub-modules', 'hw-summary'):
+    if baseline and exe != 'circt-worker' and name not in ('stub-modules', 'hw-summary', 'verilog-presets'):
         expect(run(data, baseline / exe, name, *args), res.stdout, name)
     return res.stdout
 
@@ -164,6 +164,7 @@ command(linked, 'tap-ports', 'Top', 'a/d', '9', fail=b'incompatible port width')
 command(linked, 'project', 'Top', fail=b'Invalid CIRCT projection')
 require(b'hw.module @A', command(linked, 'export-modules'))
 expect(b'', command(linked, 'arc-presets'), 'no-op presets')
+expect(b'', command(linked, 'verilog-presets'), 'no-op Verilog presets')
 require(b'hw.module @A', command(linked, 'lower-processes'))
 require(b'hw.module @A', command(linked, 'resolve-signals'))
 require(magic, command(linked, 'attach-presets'))
@@ -325,5 +326,5 @@ for args, error in [
     command(stub_source, 'stub-modules', *args, fail=error)
 expect(command(stub, 'hw-summary'), b'DLeaf\0', 'stub module names')
 require(b'Lllhd.',command(memory,'hw-summary'))
-expect(len(seen), 19, 'covered commands')
-print('Verified FIRRTL parity and all 15 compatibility commands.')
+expect(len(seen), 20, 'covered commands')
+print(f'Verified FIRRTL parity and all {len(seen)} worker commands.')

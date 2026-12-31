@@ -31,7 +31,7 @@ fn typed_and_batched_apis_emit_the_same_canonical_firrtl() {
         typed.firrtl,
         concat!(
             "FIRRTL version 5.1.0\ncircuit Pass:\n",
-            "  public module Pass:\n    input a: UInt<8>\n    output q: UInt<8>\n",
+            "  public module Pass:\n    input a: UInt<8>\n    output q: UInt<8> @[pass.rb 12:1]\n",
             "    connect q, bits(add(a, UInt<8>(1)), 7, 0) @[pass.rb 12:1]\n"
         )
     );

@@ -120,8 +120,12 @@ diagnostics and pass failures from the client runtime.
 
 The internal `RHDL-CAPI-4` records stay between the worker and Rust.
 `firrtl-attributes` restores specialized parameters, presets and named
-ROMs using typed operations. `arc-presets` adapts packed power-on values
-and tied-high clocks only on the private Arcilator copy.
+ROMs using typed operations. `verilog-presets` packs initialized array
+registers on a private copy so declaration initializers use constants at
+time zero. `arc-presets` also handles tied-high clocks on the Arcilator
+copy. The shared hardware model retains its original storage and clocks.
+When a common subexpression feeds multiple outputs, the source map
+retains the operation and output locations together.
 
 For the complete Linux test run, install Python 3 with `pyslang==10.0.0`
 and both RTL toolchains. Set `CIRCT_SLANG_PYTHON` to the Python interpreter

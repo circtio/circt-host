@@ -67,3 +67,28 @@ fn abi_one_plan_is_checked_and_reusable() {
     assert!(circt_backends::check_plan(&damaged).is_err());
     assert!(d.plan("invalid").is_err());
 }
+
+#[test]
+fn shared_producer_keeps_its_assignment_locations_after_bytecode_replay() {
+    let tools = host();
+    let src = br#"
+        hw.module @Shared(in %a: i1, in %b: i1,
+                          out p: i2 loc("circuit.rb":22:1), out q: i2 loc("circuit.rb":26:1)) {
+          %x = comb.concat %a, %b : i1, i1 loc("circuit.rb":17:1)
+          hw.output %x, %x : i2, i2
+        }
+    "#;
+    let d = Design::from_mlir(&tools, src, None).unwrap();
+    let loaded = Design::from_mlir(&tools, d.bytecode(), None).unwrap();
+    let map = loaded.source_map(&Default::default()).unwrap();
+    for output in ["p", "q"] {
+        let id = map["signals"][output][0].as_str().unwrap();
+        let lines = map["operations"][id]["origins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|origin| origin["line"].as_u64().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(lines, [17, 22, 26]);
+    }
+}

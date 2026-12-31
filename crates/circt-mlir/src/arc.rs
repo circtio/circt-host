@@ -1,4 +1,4 @@
-//! Backend-private rewrites before Arcilator flattens the instance hierarchy.
+//! Private RTL rewrites for Arcilator and constant register initialization.
 use crate::{bytes, ir::*, rewrite::Rewriter, string, sys::*, Module, Result};
 use std::collections::HashMap;
 
@@ -64,11 +64,22 @@ impl Module<'_> {
     }
 
     pub fn arc_presets(self) -> Result<Vec<u8>> {
+        self.prepare_presets(true)
+    }
+
+    // CIRCT 1.162 spills the aggregate initializer to a wire. Reading that
+    // wire in a declaration can sample Z before continuous assignments run.
+    // Pack only the storage on this private export copy, keeping clock levels.
+    pub fn verilog_presets(self) -> Result<Vec<u8>> {
+        self.prepare_presets(false)
+    }
+
+    fn prepare_presets(self, arc: bool) -> Result<Vec<u8>> {
         let mut changed = false;
         let mut registers = vec![];
         for op in definitions(self.op()).flat_map(Op::operations) {
             match op.kind() {
-                "seq.const_clock" => changed |= suppress_startup_edge(op)?,
+                "seq.const_clock" if arc => changed |= suppress_startup_edge(op)?,
                 "seq.firreg"
                     if op.attr("preset").is_some()
                         && unsafe { hwTypeIsAArrayType(op.result().ty()) } =>
@@ -128,7 +139,7 @@ fn suppress_startup_edge(op: Op<'_>) -> Result<bool> {
 // ARC lowers presets via hw.constant, so its internal register storage must
 // be an integer. Cloning preserves the symbol, debug info, and reset kind.
 fn pack_register(reg: Op<'_>) -> Result<()> {
-    let rw = Rewriter::new(reg, "Arcilator state initialization");
+    let rw = Rewriter::new(reg, "Packed register initialization");
     let array = reg.result().ty();
     let bits = unsafe { hwGetBitWidth(array) };
     if !(1..1 << 24).contains(&bits) {

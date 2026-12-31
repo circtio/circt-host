@@ -213,6 +213,9 @@ unsafe extern "C" {
     pub fn mlirDialectHandleLoadDialect(arg1: MlirDialectHandle, arg2: MlirContext) -> MlirDialect;
 }
 unsafe extern "C" {
+    pub fn mlirLocationFromAttribute(attribute: MlirAttribute) -> MlirLocation;
+}
+unsafe extern "C" {
     pub fn mlirLocationFileLineColRangeGetFilename(location: MlirLocation) -> MlirIdentifier;
 }
 unsafe extern "C" {
@@ -901,6 +904,9 @@ unsafe extern "C" {
 }
 unsafe extern "C" {
     pub fn mlirGetDialectHandle__synth__() -> MlirDialectHandle;
+}
+unsafe extern "C" {
+    pub fn mlirAttributeIsALocation(attr: MlirAttribute) -> bool;
 }
 unsafe extern "C" {
     pub fn mlirAttributeIsAArray(attr: MlirAttribute) -> bool;

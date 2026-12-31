@@ -24,7 +24,7 @@ const PORT_ABI: &[u8] = include_bytes!("rtl/port_abi.h");
 pub fn request(tools: &Toolchain, op: &str, data: Value) -> Result<Value> {
     match op {
         "rtl.export" | "rtl.export-command" | "rtl.arcilator-command" => {
-            commands::request(op, data)
+            commands::request(tools, op, data)
         }
         "rtl.prepare-arc" | "rtl.prepare-arcilator" => prepare::request(tools, op, data),
         "rtl.arc-step"

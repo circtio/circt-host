@@ -60,7 +60,7 @@ pub(super) fn build(design: &Design, work: &Path, output: &Path, projected: &[u8
         design
             .tools()
             .host("verilator-ports", &[design.top(), top.as_str()], projected)?;
-    let sv = super::commands::verilog(&renamed, &[])?;
+    let sv = super::commands::verilog(design.tools(), &renamed, &[])?;
     write(&work.join("model.sv"), sv)?;
     let mut reads = String::new();
     let mut writes = String::new();
