@@ -9,8 +9,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const FLATTEN: &str = "builtin.module(hw-flatten-modules{hw-inline-public hw-inline-with-state})";
-const SPLIT_FUNCTIONS: &str = "--split-funcs-threshold=100";
+pub(super) const FLATTEN: &str =
+    "builtin.module(hw-flatten-modules{hw-inline-public hw-inline-with-state})";
 
 fn llc(arc: &Path) -> Result<PathBuf> {
     // Prefer LLVM from the same release as the IR producer.
@@ -220,32 +220,29 @@ struct Model {{
     ))
 }
 
-pub(super) fn build(design: &Design, work: &Path, output: &Path, projected: &[u8]) -> Result<()> {
-    let reset = async_reset(design)?;
+pub(super) fn input(design: &Design, projected: Vec<u8>) -> Result<Vec<u8>> {
     let tools = design.tools();
-    let packed = tools.host("arc-presets", &[] as &[&str], projected)?;
-    let input = if packed.is_empty() {
-        projected
-    } else {
-        &packed
-    };
+    let packed = tools.host("arc-presets", &[] as &[&str], &projected)?;
+    let input = if packed.is_empty() { projected } else { packed };
     // Arcilator emits one evaluation function per public definition.
     // Flatten the private copy so the top owns every child's logic and state.
     if design.hierarchy().len() > 1 {
-        let flattened = tools.opt(input, &[&format!("--pass-pipeline={FLATTEN}")])?;
-        write(&work.join("design.mlir"), flattened)?;
+        tools.opt(&input, &[&format!("--pass-pipeline={FLATTEN}")])
     } else {
-        write(&work.join("design.mlir"), input)?;
+        Ok(input)
     }
+}
+
+pub(super) fn build(design: &Design, work: &Path, output: &Path, projected: Vec<u8>) -> Result<()> {
+    let reset = async_reset(design)?;
+    write(&work.join("design.mlir"), input(design, projected)?)?;
     let arc = Toolchain::tool("arcilator")?;
-    let mut compile = Command::new(&arc);
-    compile
-        .current_dir(work)
-        .args(["design.mlir", SPLIT_FUNCTIONS]);
+    let mut extra = Vec::new();
     if reset.is_some() {
-        compile.arg("--async-resets-as-sync");
+        extra.push("--async-resets-as-sync".into());
     }
-    command(compile.args(["--state-file=state.json", "-o", "model.ll"]))?;
+    let args = super::commands::arcilator("design.mlir", "state.json", "model.ll", &extra);
+    command(Command::new(&arc).current_dir(work).args(&args[1..]))?;
     let raw = fs::read(work.join("state.json")).map_err(|e| format!("Reading ARC state: {e}"))?;
     let layouts: Vec<Layout> =
         serde_json::from_slice(&raw).map_err(|e| format!("Invalid ARC state: {e}"))?;

@@ -151,3 +151,26 @@ fn test_trace(path: &Path, backend: &str) {
         destroy(model);
     }
 }
+
+#[test]
+fn normalization_reports_passes_and_rejects_incomplete_llhd() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("input file.mlir");
+    let llhd = r#"hw.module @Pass(in %d: i1, out q: i1) {
+        %wire = llhd.sig %d : i1
+        llhd.combinational { llhd.yield }
+        %q = llhd.prb %wire : i1
+        hw.output %q : i1
+    }"#;
+    std::fs::write(&file, llhd).unwrap();
+    let (normalized, passes) = rtl::normalize(&host(), &file, &[]).unwrap();
+    assert!(!normalized.contains("llhd."));
+    assert!(normalized.contains("hw.output %d"));
+    assert!(passes.iter().any(|p| p == "--llhd-deseq"));
+    let result = rtl::request(&host(), "rtl.normalize", json!({"path":file})).unwrap();
+    assert_eq!(result, json!([normalized, passes]));
+    std::fs::write(&file, llhd.replace("llhd.prb", "llhd.invalid")).unwrap();
+    assert!(rtl::normalize(&host(), &file, &[])
+        .unwrap_err()
+        .contains("llhd.invalid"));
+}

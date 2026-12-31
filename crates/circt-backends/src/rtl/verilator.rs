@@ -5,8 +5,6 @@ use std::path::Path;
 use std::process::Command;
 
 const VERSION: &str = "5.048";
-const LOWERING: &str = "--lowering-options=disallowMuxInlining,disallowPortDeclSharing,disallowLocalVariables,locationInfoStyle=none,omitVersionComment";
-
 fn header_version(header: &str) -> Option<&str> {
     header.lines().find_map(|line| {
         let mut tokens = line.split_whitespace();
@@ -54,19 +52,8 @@ pub(super) fn identity(tools: &mut Map<String, Value>) -> Result<()> {
 
 pub(super) fn build(design: &Design, work: &Path, output: &Path, projected: &[u8]) -> Result<()> {
     installation()?;
-    write(&work.join("design.mlir"), projected)?;
-    command(
-        Command::new(Toolchain::tool("firtool")?)
-            .current_dir(work)
-            .args([
-                "design.mlir",
-                "--verilog",
-                "-o",
-                "model.sv",
-                LOWERING,
-                "--format=mlir",
-            ]),
-    )?;
+    let sv = super::commands::verilog(projected, &[])?;
+    write(&work.join("model.sv"), sv)?;
     let mut reads = String::new();
     let mut writes = String::new();
     for (i, port) in design.interface().iter().enumerate() {

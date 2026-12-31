@@ -35,7 +35,7 @@ def command(data, name, *args, fail=None):
         return
     if res.returncode != 0:
         raise AssertionError((argv, res.stderr))
-    if baseline and exe != 'circt-worker' and name != 'stub-modules':
+    if baseline and exe != 'circt-worker' and name not in ('stub-modules', 'hw-summary'):
         expect(run(data, baseline / exe, name, *args), res.stdout, name)
     return res.stdout
 
@@ -295,5 +295,7 @@ for args, error in [
         (('Leaf', '1', 'q', 'value', '256'), b'Invalid stub literal'),
         (('Leaf', '1', 'q', 'value', '0 : i8'), b'Invalid stub literal')]:
     command(stub_source, 'stub-modules', *args, fail=error)
-expect(len(seen), 18, 'covered commands')
+expect(command(stub, 'hw-summary'), b'DLeaf\0', 'stub module names')
+require(b'Lllhd.',command(memory,'hw-summary'))
+expect(len(seen), 19, 'covered commands')
 print('Verified FIRRTL parity and all 15 compatibility commands.')

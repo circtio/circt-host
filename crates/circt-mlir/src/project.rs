@@ -2,6 +2,26 @@ use crate::{ir::*, rewrite::Rewriter, Module, Result};
 use std::collections::HashSet;
 
 impl Module<'_> {
+    /// Framed definition and external names, plus at most one remaining
+    /// LLHD operation. Debug locations and strings never count as operations.
+    pub fn hw_summary(&self) -> Result<Vec<u8>> {
+        let mut out = Vec::new();
+        let mut reported = false;
+        for module in module_ops(self.op()) {
+            let name = module.name("sym_name")?;
+            if name.contains('\0') {
+                return Err("NUL in module symbol".into());
+            }
+            out.push(if module.is("hw.module") { b'D' } else { b'X' });
+            out.extend(name.as_bytes());
+            out.push(0);
+            if !reported && has_llhd(module, &mut out) {
+                reported = true;
+            }
+        }
+        Ok(out)
+    }
+
     /// Each request owns its input. Keep only the requested HW modules and
     /// verify all symbol references before writing the response.
     pub fn project(self, names: &[String], synth: bool) -> Result<Vec<u8>> {
@@ -32,6 +52,21 @@ impl Module<'_> {
         }
         self.project(&[], false)
     }
+}
+
+fn has_llhd(module: Op<'_>, out: &mut Vec<u8>) -> bool {
+    for op in module.operations() {
+        if op.kind().starts_with("llhd.") {
+            out.push(b'L');
+            out.extend(op.kind().as_bytes());
+            out.push(0);
+            return true;
+        }
+        if has_llhd(op, out) {
+            return true;
+        }
+    }
+    false
 }
 
 /// CombToSynth handles at most ten unknown input bits for division. Express

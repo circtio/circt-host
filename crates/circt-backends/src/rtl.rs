@@ -2,6 +2,13 @@
 //! design. Only the two adapters know their tool flags and storage layout.
 //! The generated library exports the same port ABI for either backend.
 mod arc;
+mod commands;
+pub use commands::query;
+mod normalize;
+mod prepare;
+mod steps;
+mod stubs;
+pub use normalize::normalize;
 mod verilator;
 
 use crate::{design::digest, Design, Port, Toolchain};
@@ -14,8 +21,38 @@ use std::process::Command;
 type Result<T> = std::result::Result<T, String>;
 const PORT_ABI: &[u8] = include_bytes!("rtl/port_abi.h");
 
-pub fn request(_tools: &Toolchain, op: &str, data: Value) -> Result<Value> {
+pub fn request(tools: &Toolchain, op: &str, data: Value) -> Result<Value> {
     match op {
+        "rtl.export" | "rtl.export-command" | "rtl.arcilator-command" => {
+            commands::request(op, data)
+        }
+        "rtl.prepare-arc" | "rtl.prepare-arcilator" => prepare::request(tools, op, data),
+        "rtl.arc-step"
+        | "rtl.arc-command"
+        | "rtl.control-flow"
+        | "rtl.preferred-input"
+        | "rtl.finalize"
+        | "rtl.final-path"
+        | "rtl.arc-presets" => steps::request(tools, op, data),
+        "rtl.module-names" => {
+            let text = data
+                .get("text")
+                .and_then(Value::as_str)
+                .ok_or("Missing MLIR text")?;
+            Ok(normalize::summary(tools, text)?.modules.into())
+        }
+        "rtl.arc-options" => {
+            let mode = prepare::mode(data.get("cleanup_mode").and_then(Value::as_str))?;
+            let steps = data
+                .get("include")
+                .cloned()
+                .map(serde_json::from_value::<Vec<String>>)
+                .transpose()
+                .map_err(|e| e.to_string())?;
+            let steps = prepare::include(steps.as_deref(), false)?;
+            Ok(serde_json::json!({"cleanup_mode":mode,"include":steps}))
+        }
+        "rtl.normalize" => normalize::request(tools, data),
         // Board-specific web adapters share the generated initializer with
         // native builds, including validation of the layout-provided symbol.
         "rtl.initializer" => {
@@ -75,6 +112,10 @@ pub fn tools(design: &Design, backend: &str) -> Result<Map<String, Value>> {
     } else {
         &include_bytes!("rtl/arc.rs")[..]
     };
+    tools.insert(
+        "commands".into(),
+        digest(include_bytes!("rtl/commands.rs")).into(),
+    );
     tools.insert("lowering".into(), digest(source).into());
     let worker = design.tools().bin().join("circt-host");
     let bytes = fs::read(&worker).map_err(|e| format!("{}: {e}", worker.display()))?;
@@ -99,7 +140,7 @@ pub fn build(design: &Design, backend: &str, work: &Path, output: &Path) -> Resu
     if backend == "verilator" {
         verilator::build(design, work, output, &projected)
     } else {
-        arc::build(design, work, output, &projected)
+        arc::build(design, work, output, projected)
     }
 }
 
