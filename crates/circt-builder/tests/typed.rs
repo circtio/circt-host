@@ -194,3 +194,147 @@ fn aggregate_presets_split_writes_from_reads_and_reject_truncation() {
         assert!(build(copy).is_err());
     }
 }
+
+#[test]
+fn file_operations_validate_destinations_and_retain_sampled_arguments() {
+    let mut g = sample();
+    let stmts = g["modules"][0]["body"].as_array_mut().unwrap();
+    stmts.push(
+        json!({"op":"verify","kind":"printf","name":"trace","clock":0,"enable":1,
+        "file":"log%0d","file_args":[1],"message":"sum=%0d\n","args":[5]}),
+    );
+    stmts.push(
+        json!({"op":"verify","kind":"flush","name":"drain","clock":0,"enable":1,
+        "file":"log%0d","file_args":[1]}),
+    );
+    let result = build(g.clone()).unwrap();
+    let firrtl = result["firrtl"].as_str().unwrap();
+    assert!(
+        firrtl.contains("fprintf(clock, reset, \"log%0d\", reset, \"sum=%0d\\n\", sum) : trace")
+    );
+    assert!(firrtl.contains("fflush(clock, reset, \"log%0d\", reset)\n"));
+    for (key, bad) in [
+        ("file", json!(null)),
+        ("file_args", json!([90])),
+        ("message", json!("unexpected")),
+        ("file", json!("")),
+    ] {
+        let mut invalid = g.clone();
+        invalid["modules"][0]["body"][3][key] = bad;
+        assert!(build(invalid).is_err(), "accepted bad flush {key}");
+    }
+}
+
+#[test]
+fn public_children_and_dedup_groups_are_explicit() {
+    let mut g = sample();
+    g["modules"][0]["public"] = json!(true);
+    g["modules"][0]["annotations"] = json!([{"kind":"dedup_group","group":"timers"}]);
+    g["top"] = json!("Top");
+    g["modules"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name":"Top","items":[]}));
+    let result = build(g).unwrap();
+    let firrtl = result["firrtl"].as_str().unwrap();
+    assert!(firrtl.contains("public module Accum:"));
+    assert!(firrtl.contains("firrtl.transforms.DedupGroupAnnotation"));
+    assert!(firrtl.contains("timers"));
+}
+
+#[test]
+fn raw_and_wide_parameters_are_escaped() {
+    let mut g = sample();
+    let ext = json!({"name":"IP", "items":[], "external":{"defname":"IP",
+        "parameters":{"MASK":{"raw":"8'hab"},"DEPTH":{"integer":"18446744073709551617"}}}});
+    g["modules"].as_array_mut().unwrap().push(ext);
+    let result = build(g.clone()).unwrap();
+    let firrtl = result["firrtl"].as_str().unwrap();
+    assert!(firrtl.contains("parameter MASK = '8\\'hab'"));
+    assert!(firrtl.contains("parameter DEPTH = 18446744073709551617"));
+    for bad in [
+        json!({"integer":"1.0"}),
+        json!({"raw":"0\n    skip"}),
+        json!({"raw":"a","integer":"2"}),
+    ] {
+        let mut invalid = g.clone();
+        invalid["modules"][1]["external"]["parameters"]["MASK"] = bad;
+        assert!(build(invalid).is_err());
+    }
+}
+
+#[test]
+fn test_markers_preserve_names_and_nested_run_parameters() {
+    let mut g = sample();
+    let tests = json!([
+        {"kind":"formal","name":"Proof","params":{"bound":4}},
+        {"kind":"simulation","name":"Short","params":{"runs":[17,"fast",{"limit":2.5}]}}
+    ]);
+    g["modules"][0]["tests"] = tests;
+    let result = build(g.clone()).unwrap();
+    let text = result["firrtl"].as_str().unwrap();
+    assert!(text.contains("formal Proof of Accum :\n    bound = 4\n"));
+    assert!(text.contains("simulation Short of Accum :\n    runs = [17, \"fast\", {limit = 2.5}]"));
+    for bad in [
+        json!({"name":"Proof"}),
+        json!({"name":"Accum"}),
+        json!({"params":{"bad-name":42}}),
+        json!({"params":{"x":true}}),
+    ] {
+        let mut g = g.clone();
+        for (k, v) in bad.as_object().unwrap() {
+            g["modules"][0]["tests"][1][k] = v.clone();
+        }
+        assert!(build(g).is_err());
+    }
+}
+
+#[test]
+fn metadata_expressions_validate_operands_and_preserve_assertions() {
+    let mut g = sample();
+    let x = json!({"kind":"integer","value":"32"});
+    let product = json!({"kind":"expression","op":"integer_mul","args":[x,x]});
+    let check = json!({"kind":"expression","op":"prop_eq","args":[product,{"kind":"integer","value":"1024"}]});
+    g["modules"][0]["objects"] =
+        json!([{"name":"info","class":"Config","fields":{"size":product}}]);
+    g["modules"][0]["property_assertions"] = json!([{"condition":check,"message":{"kind":"string","value":"wrong size"},"loc":["check.rb",4]}]);
+    let output = build(g.clone()).unwrap();
+    let text = output["firrtl"].as_str().unwrap();
+    assert!(text.contains("propassert prop_eq(integer_mul(Integer(32), Integer(32)), Integer(1024)), String(\"wrong size\") @[check.rb 4:1]"));
+    for bad in [
+        json!({"kind":"expression","op":"integer_mul","args":[x]}),
+        json!({"kind":"expression","op":"bool_or","args":[x,x]}),
+        json!({"kind":"expression","op":"forged","args":[x,x]}),
+        x.clone(),
+    ] {
+        let mut invalid = g.clone();
+        invalid["modules"][0]["property_assertions"][0]["condition"] = bad;
+        assert!(build(invalid).is_err());
+    }
+}
+
+#[test]
+fn object_paths_and_references_resolve_in_their_own_module() {
+    let mut g = sample();
+    let path = json!({"kind":"local_path","signal":"sum"});
+    let object = json!({"kind":"reference","class":"Node","name":"node"});
+    g["modules"][0]["objects"] = json!([
+        {"name":"node","class":"Node","fields":{"local":path}},
+        {"name":"info","class":"Info","fields":{"nodes":{"kind":"list","items":[object]}}}
+    ]);
+    let output = build(g.clone()).unwrap();
+    assert!(output["firrtl"]
+        .as_str()
+        .unwrap()
+        .contains("path(\"OMReferenceTarget:~Accum|Accum>sum\")"));
+    for invalid in [
+        json!({"kind":"local_path","signal":"missing"}),
+        json!({"kind":"reference","class":"Node","name":"other"}),
+        json!({"kind":"reference","class":"Bad","name":"node"}),
+        json!({"kind":"reference","class":"Info","name":"info"}),
+    ] {
+        let mut bad = g.clone();
+        bad["modules"][0]["objects"][1]["fields"]["nodes"]["items"][0] = invalid;
+        assert!(build(bad).is_err());
+    }
+}

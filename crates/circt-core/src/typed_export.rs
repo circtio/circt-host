@@ -10,6 +10,7 @@ enum Target {
     Firrtl,
     FirrtlMlir,
     HwMlir,
+    ObjectModel,
     SystemVerilog,
     VerilogMlir,
     Formal,
@@ -30,6 +31,18 @@ fn run(tool: &str, args: &[&str], input: &str) -> Result<String, String> {
     String::from_utf8(result).map_err(|e| e.to_string())
 }
 
+fn dynamic_log(body: &[builder::typed::Statement]) -> bool {
+    use builder::typed::Action;
+    body.iter().any(|s| match &s.action {
+        Action::Verify { file_args, .. } => !file_args.is_empty(),
+        Action::Layer { body, .. } => dynamic_log(body),
+        Action::When {
+            then, otherwise, ..
+        } => dynamic_log(then) || dynamic_log(otherwise),
+        _ => false,
+    })
+}
+
 pub(super) fn export(tools: &Toolchain, value: Value) -> Result<Value, String> {
     let Request {
         circuit,
@@ -37,6 +50,13 @@ pub(super) fn export(tools: &Toolchain, value: Value) -> Result<Value, String> {
         bound,
     } = serde_json::from_value(value).map_err(|e| format!("Invalid typed export: {e}"))?;
     let top = circuit.top.clone();
+    // This firtool release can fold a shared $sformatf into an invalid
+    // sv.bpassign of !hw.string. Keep repeated dynamic file expressions
+    // independent across both lowering stages. Ordinary RTL is unaffected.
+    let keep_strings = matches!(
+        target,
+        Target::SystemVerilog | Target::VerilogMlir | Target::ObjectModel
+    ) && circuit.modules.iter().any(|m| dynamic_log(&m.body));
     let generated = circuit.emit()?;
     // Writable image presets are stored as FIRRTL annotations, then
     // materialized as seq.firreg attributes in the same worker used by
@@ -46,26 +66,30 @@ pub(super) fn export(tools: &Toolchain, value: Value) -> Result<Value, String> {
     let format = match target {
         Target::Firrtl => "--parse-only",
         Target::FirrtlMlir => "--ir-fir",
-        Target::HwMlir | Target::Formal | Target::Bmc | Target::VerilogMlir => "--ir-hw",
+        Target::HwMlir
+        | Target::ObjectModel
+        | Target::Formal
+        | Target::Bmc
+        | Target::VerilogMlir => "--ir-hw",
         Target::SystemVerilog if presets || past => "--ir-hw",
         Target::SystemVerilog => "--verilog",
     };
-    let mut output = run(
-        "firtool",
-        &[
-            "--format=fir",
-            format,
-            "--mlir-disable-threading",
-            "--preserve-aggregate=none",
-            "--domain-mode=infer-all",
-            "--mlir-print-debuginfo",
-            "--disable-all-randomization",
-            "-o",
-            "-",
-            "-",
-        ],
-        &generated.firrtl,
-    )?;
+    let mut flags = vec![
+        "--format=fir",
+        format,
+        "--mlir-disable-threading",
+        "--preserve-aggregate=none",
+        "--domain-mode=infer-all",
+        "--mlir-print-debuginfo",
+        "--disable-all-randomization",
+        "-o",
+        "-",
+        "-",
+    ];
+    if keep_strings {
+        flags.push("--disable-opt");
+    }
+    let mut output = run("firtool", &flags, &generated.firrtl)?;
     if presets && format == "--ir-hw" {
         let bytes = tools.host("firrtl-attributes", &[] as &[&str], output.as_bytes())?;
         output = String::from_utf8(bytes).map_err(|e| e.to_string())?;
@@ -74,36 +98,52 @@ pub(super) fn export(tools: &Toolchain, value: Value) -> Result<Value, String> {
         // The pinned SV emitter can print an empty operand for ltl.past.
         // Sample the input on its own clock before either formal or SV
         // conversion, preserving the original source locations.
-        output = run(
-            "circt-opt",
-            &[
-                "--lower-ltl-to-core",
-                "--lower-seq-shiftreg",
-                "--canonicalize",
-                "--cse",
-                "--mlir-print-debuginfo",
-                "--mlir-disable-threading",
-            ],
-            &output,
-        )?;
+        let mut passes = vec![
+            "--lower-ltl-to-core",
+            "--lower-seq-shiftreg",
+            "--canonicalize",
+            "--mlir-print-debuginfo",
+            "--mlir-disable-threading",
+        ];
+        if !keep_strings {
+            passes.push("--cse");
+        }
+        output = run("circt-opt", &passes, &output)?;
     }
-    if target == Target::SystemVerilog && format == "--ir-hw" {
-        output = run(
-            "firtool",
-            &[
-                "--format=mlir",
-                "--verilog",
-                "--mlir-disable-threading",
-                "--disable-all-randomization",
-                "-o",
-                "-",
-                "-",
-            ],
-            &output,
-        )?;
+    if matches!(target, Target::SystemVerilog | Target::ObjectModel) && format == "--ir-hw" {
+        // Physical paths (including SRAM instances) need the final Verilog
+        // identifiers. Keep the IR until the object model has been resolved.
+        let mut flags = vec![
+            "--format=mlir",
+            if target == Target::ObjectModel {
+                "--ir-verilog"
+            } else {
+                "--verilog"
+            },
+            "--mlir-disable-threading",
+            "--disable-all-randomization",
+            "-o",
+            "-",
+            "-",
+        ];
+        if keep_strings {
+            flags.push("--disable-opt");
+        }
+        output = run("firtool", &flags, &output)?;
     }
     match target {
         Target::Firrtl => output = generated.firrtl,
+        Target::ObjectModel => {
+            output = run(
+                "circt-opt",
+                &[
+                    "--om-freeze-paths",
+                    "--om-elaborate-object=all-public-classes",
+                    "--mlir-disable-threading",
+                ],
+                &output,
+            )?;
+        }
         Target::Formal | Target::Bmc => {
             output = run(
                 "circt-opt",

@@ -474,6 +474,8 @@ impl Scope {
                     enable,
                     predicate,
                     message,
+                    file,
+                    file_args,
                     args,
                     code,
                 } => {
@@ -481,6 +483,19 @@ impl Scope {
                     let en = self.source(*enable)?;
                     let name = ident(name)?;
                     let text = quoted(message)?;
+                    let destination = match file {
+                        None if file_args.is_empty() => None,
+                        Some(path)
+                            if !path.is_empty() && matches!(kind, Check::Printf | Check::Flush) =>
+                        {
+                            let mut dest = quoted(path)?;
+                            for arg in file_args {
+                                write!(dest, ", {}", self.source(*arg)?).unwrap();
+                            }
+                            Some(dest)
+                        }
+                        _ => return Err(format!("Invalid file destination for {name}")),
+                    };
                     let line = match kind {
                         Check::Assert | Check::Assume | Check::Cover
                             if args.is_empty() && *code == 0 =>
@@ -500,12 +515,25 @@ impl Scope {
                             format!("stop({clk}, {en}, {code})")
                         }
                         Check::Printf if predicate.is_none() && *code == 0 => {
-                            let mut format = format!("printf({clk}, {en}, {text}");
+                            let mut format = match destination {
+                                Some(dest) => format!("fprintf({clk}, {en}, {dest}, {text}"),
+                                None => format!("printf({clk}, {en}, {text}"),
+                            };
                             for arg in args {
                                 write!(format, ", {}", self.source(*arg)?).unwrap();
                             }
                             format.push(')');
                             format
+                        }
+                        Check::Flush
+                            if predicate.is_none()
+                                && args.is_empty()
+                                && message.is_empty()
+                                && *code == 0 =>
+                        {
+                            let target = destination.map(|s| format!(", {s}")).unwrap_or_default();
+                            writeln!(out, "{pad}fflush({clk}, {en}{target}){loc}").unwrap();
+                            continue;
                         }
                         _ => return Err(format!("Invalid verification arguments for {kind:?}")),
                     };
@@ -548,11 +576,11 @@ impl Module {
         files: &mut IndexSet<String>,
     ) -> Result<()> {
         let public = if self.external.is_some() {
-            if self.name == top {
-                return Err("An external module cannot be the top".into());
+            if self.name == top || self.public {
+                return Err("An external module cannot be public or the top".into());
             }
             "ext"
-        } else if self.name == top {
+        } else if self.name == top || self.public {
             "public "
         } else {
             ""
@@ -623,6 +651,7 @@ impl Module {
                 })
                 || !self.body.is_empty()
                 || !self.objects.is_empty()
+                || !self.property_assertions.is_empty()
             {
                 return Err("External modules can only declare ports".into());
             }
@@ -637,6 +666,9 @@ impl Module {
             scope.declare(&object.name)?;
             scope.declare(&format!("_circt_object_{}", object.name))?;
             object.emit(&mut ports, &mut body)?;
+        }
+        for assertion in &self.property_assertions {
+            assertion.emit(&mut body, files)?;
         }
         out.push_str(&ports);
         scope.emit_banks(out)?;

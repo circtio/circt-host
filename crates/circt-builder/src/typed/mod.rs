@@ -6,13 +6,15 @@ mod emit;
 mod extensions;
 mod infer;
 mod presets;
+mod properties;
 mod types;
 
 use crate::{emit::Result, Emission, Id, Origin};
 pub use extensions::{
-    Annotation, Domain, External, Layer, LayerStyle, Metadata, Parameter, Property,
+    Annotation, Domain, External, Layer, LayerStyle, Parameter, TestKind, TestMarker, TestParam,
 };
 use indexmap::{IndexMap, IndexSet};
+pub use properties::{Metadata, Property, PropertyAssertion, PropertyOp};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 pub use types::{Field, Type};
@@ -42,7 +44,13 @@ pub struct Module {
     pub items: Vec<Item>,
     pub external: Option<External>,
     #[serde(default)]
+    pub public: bool,
+    #[serde(default)]
+    pub tests: Vec<TestMarker>,
+    #[serde(default)]
     pub objects: Vec<Metadata>,
+    #[serde(default)]
+    pub property_assertions: Vec<PropertyAssertion>,
     #[serde(default)]
     pub domains: Vec<Domain>,
     #[serde(default)]
@@ -218,6 +226,9 @@ pub enum Action {
         predicate: Option<Id>,
         #[serde(default)]
         message: String,
+        file: Option<String>,
+        #[serde(default)]
+        file_args: Vec<Id>,
         #[serde(default)]
         args: Vec<Id>,
         #[serde(default)]
@@ -245,6 +256,7 @@ pub enum Check {
     Assume,
     Cover,
     Printf,
+    Flush,
     Stop,
 }
 
@@ -307,10 +319,16 @@ impl Circuit {
         let mut files = IndexSet::new();
         let mut interfaces = std::collections::HashMap::new();
         for module in &mut self.modules {
-            module.infer(&mut interfaces, module.name == self.top)?;
+            module.resolve_properties(&self.top)?;
+            module.infer(&mut interfaces, module.public || module.name == self.top)?;
             module
                 .emit(&self.top, &names, &mut firrtl, &mut files)
                 .map_err(|e| format!("{}: {e}", module.name))?;
+        }
+        for module in &self.modules {
+            for test in &module.tests {
+                test.emit(&module.name, &mut names, &mut firrtl, &mut files)?;
+            }
         }
         Ok(Emission {
             firrtl,
