@@ -22,8 +22,10 @@ static char *read_reply(uint64_t r) {
 }
 
 int main(int argc, char **argv) {
-  assert(argc == 4);
+  assert(argc == 4 || argc == 5);
   const char *workers = argv[1], *backend = argv[2], *library = argv[3];
+  /* Give a second client the exact target it checks at load time. */
+  const char *target = argc == 5 ? argv[4] : "native";
   const char *source =
       "FIRRTL version 5.1.0\n"
       "circuit Register:\n"
@@ -38,8 +40,8 @@ int main(int argc, char **argv) {
   uint64_t design = circtio_compile(c, CIRCTIO_FIRRTL, SLICE(source), NULL, 0, 0);
   assert(design && circtio_release(c));
   if (circtio_result_status(design)) free(read_reply(design));
-  char options[160];
-  int s = snprintf(options, sizeof options, "{\"backend\":\"%s\",\"target\":\"native\",\"debug\":true}", backend);
+  char options[256];
+  int s = snprintf(options, sizeof options, "{\"backend\":\"%s\",\"target\":\"%s\",\"debug\":true}", backend, target);
   assert(s > 0 && s < (int)sizeof options);
   char *dir = read_reply(circtio_request(design, SLICE("build-model"), SLICE(options)));
   assert(circtio_release(design));
@@ -48,10 +50,9 @@ int main(int argc, char **argv) {
     assert(!setenv("PATH", "/no/compiler", 1));
     assert(!setenv("CIRCT_HOST_BIN", "/no/workers", 1));
   }
-  uint64_t sim = circtio_session_open(SLICE(dir), SLICE("native"), SLICE(backend), SLICE(library));
+  uint64_t sim = circtio_session_open(SLICE(dir), SLICE(target), SLICE(backend), SLICE(library));
   assert(sim);
   if (circtio_result_status(sim)) free(read_reply(sim));
-  free(dir);
   const char *events =
       "[{\"poke\":[\"d\",42]},{\"step\":[\"clk\"]},{\"peek\":\"q\"},"
       "{\"poke\":[\"d\",99]},\"evaluate\",{\"expect\":[\"q\",42]},"
@@ -63,6 +64,8 @@ int main(int argc, char **argv) {
   assert(bad && circtio_result_status(bad) > 0 && circtio_release(bad));
   assert(circtio_release(sim));
   assert(!circtio_request(sim, SLICE("run"), SLICE("[]")));
-  printf("%s completed saved-model C simulation\n", backend);
+  if (argc == 5) puts(dir);
+  else printf("%s completed saved-model C simulation\n", backend);
+  free(dir);
   return 0;
 }

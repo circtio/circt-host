@@ -88,6 +88,21 @@ library for `interpreter`, `jit` and `compiler`. Pass an empty library
 path for `verilator` or `arcilator`. Each session owns a simulator on
 one thread. Sessions may run independently.
 
+Choose a common target **before** building a model for more than one
+client. The manifest records the exact target string. The C example uses
+`native` for local replay by default. For Ruby, pass the receiving Ruby's
+`RUBY_PLATFORM` to both `build-model` and `circtio_session_open`.
+The [C client](test/session.c) accepts this as its optional last argument
+and prints the resulting model directory for the second client. Follow the
+[C build instructions](README.md#run-the-c-examples) and set `INTERPRETER`
+to the absolute path of the Rust interpreter library.
+
+~~~sh
+target=$(ruby -e 'print RUBY_PLATFORM')
+model=$(target/session "$CIRCT_HOST_BIN" interpreter "$INTERPRETER" "$target")
+ruby -rcirct -e 'CIRCT::Session.open(CIRCT::Model.load(ARGV.fetch(0))) { |s| s.poke(:d, 42).step(:clk).expect(:q, 42) }' "$model"
+~~~
+
 Submit `run` on the session handle with a [batch of events](https://github.com/circtio/circt-contracts/blob/main/schemas/events.schema.json).
 
 ~~~json
