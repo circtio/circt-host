@@ -1,10 +1,12 @@
+use indexmap::IndexMap;
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::io::Write;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::{env, fs};
 
 type Stamp = (u64, u64, u64, i64, i64, i64, i64);
@@ -27,6 +29,53 @@ fn stamp(path: &Path) -> Result<Stamp, String> {
 
 pub const RELEASE: &str = "firtool-1.143.0";
 pub const BYTECODE: &[u8] = b"ML\xefR";
+
+// The verify pipeline is fixed. Keep the exact input digest so changes to
+// names and locations cannot alias an earlier result after serialization.
+#[derive(Hash, PartialEq, Eq)]
+struct VerifyKey {
+    path: PathBuf,
+    tool: Stamp,
+    input: [u8; 32],
+}
+
+#[derive(Default)]
+struct Verified {
+    entries: IndexMap<VerifyKey, Arc<[u8]>>,
+    bytes: usize,
+}
+
+impl Verified {
+    const LIMIT: usize = 128;
+    const MAX_BYTES: usize = 16 * 1024 * 1024;
+
+    fn lock() -> MutexGuard<'static, Self> {
+        static CACHE: OnceLock<Mutex<Verified>> = OnceLock::new();
+        CACHE
+            .get_or_init(Mutex::default)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn get(&mut self, key: &VerifyKey) -> Option<Arc<[u8]>> {
+        let idx = self.entries.get_index_of(key)?;
+        self.entries.move_index(idx, self.entries.len() - 1);
+        self.entries.last().map(|(_, code)| Arc::clone(code))
+    }
+
+    fn insert(&mut self, key: VerifyKey, code: Arc<[u8]>) {
+        // Another caller may have completed the same verification meanwhile.
+        if self.entries.contains_key(&key) {
+            return;
+        }
+        while self.entries.len() >= Self::LIMIT || self.bytes + code.len() > Self::MAX_BYTES {
+            let (_, oldest) = self.entries.shift_remove_index(0).unwrap();
+            self.bytes -= oldest.len();
+        }
+        self.bytes += code.len();
+        self.entries.insert(key, code);
+    }
+}
 
 // Keep in sync with the hold validator. A normal rejected circuit must never
 // be silently recompiled with the relaxed latch pipeline.
@@ -61,12 +110,16 @@ impl Toolchain {
     }
 
     pub fn tool(name: &str) -> Result<PathBuf, String> {
-        let path = Self::find(name)?;
+        Self::checked_tool(name).map(|(path, _)| path)
+    }
+
+    fn checked_tool(name: &str) -> Result<(PathBuf, Stamp), String> {
+        let path = std::path::absolute(Self::find(name)?).map_err(|e| e.to_string())?;
         // Check inode, size and nanosecond change times even on a hit.
         let identity = stamp(&path)?;
         let checked = VERSIONS.get_or_init(Tools::default);
         if checked.lock().unwrap_or_else(|e| e.into_inner()).get(&path) == Some(&identity) {
-            return Ok(path);
+            return Ok((path, identity));
         }
         let output = Command::new(&path)
             .arg("--version")
@@ -101,7 +154,7 @@ impl Toolchain {
             cache.clear();
         }
         cache.insert(path.clone(), identity);
-        Ok(path)
+        Ok((path, identity))
     }
 
     pub fn worker(&self, name: &str) -> Result<Command, String> {
@@ -191,17 +244,35 @@ impl Toolchain {
     }
 
     pub fn verify(&self, data: &[u8]) -> Result<Vec<u8>, String> {
-        let code = self
-            .opt(data, &["--mlir-disable-threading", "--emit-bytecode"])
-            .map_err(|e| format!("CIRCT verification failed ({RELEASE})\n{e}"))?;
+        let input = Sha256::digest(data).into();
+        let (path, tool) = Self::checked_tool("circt-opt")?;
+        let key = VerifyKey { path, tool, input };
+        // Never hold the cache lock across compiler execution or large copies.
+        let cached = Verified::lock().get(&key);
+        if let Some(code) = cached {
+            return Ok(code.to_vec());
+        }
+        let code = Self::run(
+            Command::new(&key.path).args(["--mlir-disable-threading", "--emit-bytecode"]),
+            data,
+        )
+        .map_err(|e| format!("CIRCT verification failed ({RELEASE})\n{e}"))?;
+        if stamp(&key.path)? != tool {
+            return Err("circt-opt changed during verification".into());
+        }
         if !code.starts_with(BYTECODE) {
             return Err("CIRCT verification produced no bytecode".into());
         }
-        Ok(if data.starts_with(BYTECODE) {
+        let code = if data.starts_with(BYTECODE) {
             data.to_vec()
         } else {
             code
-        })
+        };
+        if code.len() <= Verified::MAX_BYTES {
+            let entry = Arc::from(code.as_slice());
+            Verified::lock().insert(key, entry);
+        }
+        Ok(code)
     }
 
     pub fn lower(&self, source: &[u8], allow_latches: bool) -> Result<Vec<u8>, String> {
