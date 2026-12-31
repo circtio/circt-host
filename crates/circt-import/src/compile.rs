@@ -156,9 +156,20 @@ impl Pipeline {
             data = self.host(tools, "attach-presets", &[], &inferred)?;
         }
         let mut flags = vec!["--format=mlir", "--ir-hw"];
+        // Keep declared Verilog bit ports at module boundaries. In 1.162,
+        // automatic promotion across wide instances can even try to cast a
+        // data bus to a clock. The registers still use explicit seq.to_clock
+        // operations. Pass a caller's opt-in on the final lowering, too.
+        if !args
+            .iter()
+            .any(|a| a.split('=').next() == Some("--infer-clock-ports"))
+        {
+            flags.push("--infer-clock-ports=false");
+        }
         for arg in args {
             let flag = arg.split('=').next().unwrap_or_default();
-            if (matches!(flag, "--detect-memories" | "--sroa") || flag.starts_with("--mlir-"))
+            if (matches!(flag, "--detect-memories" | "--sroa" | "--infer-clock-ports")
+                || flag.starts_with("--mlir-"))
                 && (arg != "--sroa" || llhd.is_empty())
             {
                 flags.push(arg);

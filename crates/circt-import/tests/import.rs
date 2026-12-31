@@ -82,7 +82,7 @@ fn standalone_compile_and_raise_keep_the_startup_value() {
     let output = compile_verilog(
         &tools,
         &CompileRequest {
-            path,
+            path: path.clone(),
             top: Some("State".into()),
             ..Default::default()
         },
@@ -98,6 +98,21 @@ fn standalone_compile_and_raise_keep_the_startup_value() {
         .as_str()
         .unwrap()
         .contains("attach-presets"));
+
+    let promoted = compile_verilog(
+        &tools,
+        &CompileRequest {
+            path,
+            top: Some("State".into()),
+            tool_args: vec!["--infer-clock-ports".into()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        promoted.design(&tools).unwrap().interface()[0].ty,
+        "!seq.clock"
+    );
 }
 
 #[test]
@@ -184,4 +199,54 @@ endmodule"#,
     let plain = verilog_mlir(&tools, &request).unwrap();
     assert!(plain.success, "{}", plain.stderr);
     assert!(!plain.stdout.contains("preset"));
+}
+
+#[test]
+#[ignore = "requires pinned CIRCT tools and built host worker"]
+fn verilog_bit_ports_stay_bits_across_wide_instance_boundaries() {
+    use circt_import::{compile_verilog, CompileRequest, Toolchain};
+    let tools = Toolchain::new(std::env::var("CIRCT_HOST_BIN").unwrap());
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("Pipeline.sv");
+    // Like the ao486 pipeline, the leaf has many data inputs and one clock.
+    let data = (0..80)
+        .map(|i| format!("input [15:0] d{i}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let sum = (0..80)
+        .map(|i| format!("d{i}"))
+        .collect::<Vec<_>>()
+        .join(" ^ ");
+    let rtl = format!(
+        "module Stage({data}, input clk, output reg [15:0] q);
+           always @(posedge clk) q <= {sum};
+         endmodule
+         module Pipeline({data}, input clk, output [15:0] q);
+           Stage leaf(.*);
+         endmodule"
+    );
+    std::fs::write(&path, rtl).unwrap();
+    let output = compile_verilog(
+        &tools,
+        &CompileRequest {
+            path,
+            top: Some("Pipeline".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let design = output.design(&tools).unwrap();
+    for name in ["Stage", "Pipeline"] {
+        let inputs: Vec<_> = design.definitions()[name].inputs().collect();
+        assert_eq!(inputs.len(), 81);
+        assert!(inputs[..80].iter().all(|port| port.ty == "i16"));
+        assert_eq!(inputs[80].name, "clk");
+        assert_eq!(inputs[80].ty, "i1");
+    }
+    let flat = design.flat("").unwrap();
+    assert_eq!(flat.processes.len(), 1);
+    assert_eq!(flat.processes[0].clock.as_deref(), Some("leaf__clk"));
+    let (_, leaf) = design.definitions()["Pipeline"].instances().next().unwrap();
+    assert_eq!(leaf.operands[80], 80); // The top-level clk pin.
+    assert!(flat.assigns.iter().any(|wire| wire.target == "leaf__clk"));
 }
