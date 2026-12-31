@@ -1,0 +1,71 @@
+# circt-builder
+
+Build typed hardware in Rust and emit replayable FIRRTL. A frontend supplies the
+elaborated module definitions, ports, operations, registers and memories. The
+builder validates the hierarchy, resolves bindings, sizes arithmetic and emits
+the circuit with its source locations. CIRCT lowers the resulting FIRRTL to HW,
+Comb and Seq.
+
+## Run the byte adder
+
+From the `circt-host` workspace root, run the [complete example](examples/add.rs)
+with Cargo. This step only needs Rust and the locked crate dependencies.
+
+```sh
+cargo run --locked --quiet -p circt-builder --example add > ByteAdder.fir
+```
+
+The example creates two eight-bit inputs and a nine-bit output.
+
+```rust
+use circt_builder::{Circuit, Direction, Expr, Module};
+
+fn main() -> Result<(), String> {
+    let mut adder = Module::new("ByteAdder");
+    adder.port("a", Direction::In, 8);
+    adder.port("b", Direction::In, 8);
+    adder.port("sum", Direction::Out, 9);
+
+    let a = adder.expr(Expr::Signal(8, "a".into()));
+    let b = adder.expr(Expr::Signal(8, "b".into()));
+    let sum = adder.infix("+", a, b)?;
+    adder.connect("sum", sum);
+
+    let emission = Circuit::new("ByteAdder", vec![adder]).emit()?;
+    print!("{}", emission.firrtl);
+    Ok(())
+}
+```
+
+`Module::infix` infers a nine-bit addition, preserving the carry when the inputs
+sum to 256 or more. Change the output width to eight and compare the emitted
+connection. The builder now selects bits 7 through 0 when assigning the result.
+
+Use the repository's pinned `firtool` to inspect the lowered hardware.
+
+```sh
+firtool --format=fir --ir-hw ByteAdder.fir
+```
+
+The original example produces an `hw.module @ByteAdder` with a `comb.add` on
+nine-bit values.
+
+## Writing another frontend
+
+- Each expression ID refers to an earlier operation in its own module. Reuse
+  an ID to share an expression. `Module::validate_expressions` checks widths,
+  references and roots independently of emission.
+- Use `Module::infix` when the language requests width inference. Use
+  `Expr::Binary` for an explicitly sized result. Literal values are decimal
+  strings so wide integers survive a foreign-language boundary.
+- Pass the top symbol and all module definitions to `Circuit::new`. The
+  returned `Emission` includes FIRRTL, referenced source filenames and latch
+  labels. Attach a relative filename and line to an assignment's `origin`
+  when the generator has source information.
+- Foreign callers can submit the same graph through the native `build`
+  operation in one batch. Large hierarchies can send children first and reuse
+  their returned interfaces. See [the API tests](tests/build.rs) for the
+  typed and batched forms of the same circuit.
+- Use `emit_wrapper` to declare the fixed integer and clock interfaces of an
+  existing module. The native design's `wrap` operation derives these types
+  from verified hardware and links the implementation.

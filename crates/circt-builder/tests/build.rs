@@ -181,3 +181,69 @@ fn gate_projection_nodes_cannot_leak_into_firrtl() {
         .unwrap_err()
         .contains("and-inverter"));
 }
+
+#[test]
+fn binds_fixed_external_integer_and_clock_ports_from_the_verified_interface() {
+    use circt_builder::{emit_wrapper, Binding, ExternalPort, ExternalType, Instance};
+
+    let mut wrapper = Module::new("Wrap");
+    wrapper.port("clk", Direction::In, 1);
+    wrapper.port("echo", Direction::Out, 1);
+    wrapper.instances.push(Instance {
+        name: "target".into(),
+        module_name: "Block".into(),
+        parameters: vec![],
+        connections: [
+            ("clk".into(), Binding::Signal("clk".into())),
+            ("outclk".into(), Binding::Signal("echo".into())),
+        ]
+        .into_iter()
+        .collect(),
+    });
+    let block = vec![
+        ExternalPort {
+            name: "clk".into(),
+            direction: Direction::In,
+            ty: ExternalType::Clock,
+        },
+        ExternalPort {
+            name: "data".into(),
+            direction: Direction::In,
+            ty: ExternalType::UInt(7),
+        },
+        ExternalPort {
+            name: "outclk".into(),
+            direction: Direction::Out,
+            ty: ExternalType::Clock,
+        },
+    ];
+    let source = emit_wrapper(wrapper, vec![("Block".into(), block)])
+        .unwrap()
+        .firrtl;
+    assert!(source.contains(
+        "extmodule Block:\n    input clk: Clock\n    input data: UInt<7>\n    output outclk: Clock"
+    ));
+    assert!(source.contains("connect target.clk, asClock(clk)"));
+    assert!(source.contains("connect target.data, UInt<7>(0)"));
+    assert!(source.contains("connect echo, asUInt(target.outclk)"));
+}
+
+#[test]
+fn shared_expression_validation_checks_all_roots_even_when_not_emitting() {
+    let mut module = Module::new("Scope");
+    module.expr(Expr::Case(4, 0, vec![], None));
+    assert!(module
+        .validate_expressions()
+        .unwrap_err()
+        .contains("operand 0"));
+    module.exprs[0] = Expr::Literal(0, "0".into());
+    assert!(module
+        .validate_expressions()
+        .unwrap_err()
+        .contains("width 0"));
+    module.exprs[0] = Expr::Literal(4, "0".into());
+    module.connect("q", 1);
+    assert!(module.validate_expressions().is_err());
+    module.expr(Expr::Resize(8, 0));
+    module.validate_expressions().unwrap();
+}

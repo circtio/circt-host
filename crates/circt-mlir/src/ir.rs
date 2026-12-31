@@ -110,6 +110,24 @@ impl Module<'_> {
         if defs.next().is_some() {
             return Err("Multiple wrapper definitions".into());
         }
+        // FIRRTL external stubs specify the concrete interface, not the
+        // parameter types. Reuse the exact typed bindings of each verified
+        // implementation instead of inferring their widths from the values.
+        let mut defaults = std::collections::HashMap::new();
+        for target in module_ops(self.op()) {
+            if let Some(params) = target.attr("parameters") {
+                if elements(params)?.len() != 0 {
+                    defaults.insert(target.name("sym_name")?, params);
+                }
+            }
+        }
+        for inst in found.operations().filter(|op| op.is("hw.instance")) {
+            if elements(inst.require("parameters")?)?.len() == 0 {
+                if let Some(&params) = defaults.get(&inst.name("moduleName")?) {
+                    inst.set_attr("parameters", params);
+                }
+            }
+        }
         // SAFETY: Clone ownership passes to the target block. Neither the
         // wrapper's temporary table nor its declarations escape this method.
         unsafe {

@@ -1,7 +1,7 @@
 //! Shared expressions are walked in iterative postorder. Materialize a
 //! multiply-used result exactly once, and limit the size of inlined text.
 use crate::emit::{integer, wrap, Emitter, Result};
-use crate::{valid_width, Binding, Expr, Id, Statement, Width};
+use crate::{valid_width, Binding, Expr, Id, Width};
 use num_bigint::Sign;
 use std::collections::HashSet;
 use std::fmt::Write;
@@ -36,11 +36,8 @@ pub fn resize(value: String, from: Width, to: Width) -> Result<String> {
 
 impl Emitter<'_> {
     pub fn validate_graph(&self) -> Result<()> {
-        let mut stack = Vec::new();
-        for (index, expr) in self.m.exprs.iter().enumerate() {
-            if !valid_width(expr.width()) {
-                return Err(format!("Invalid FIRRTL expression width {}", expr.width()));
-            }
+        self.m.validate_expressions()?;
+        for expr in &self.m.exprs {
             if matches!(expr, Expr::AndInverter(..)) {
                 return Err("Synth and-inverter nodes cannot be emitted as FIRRTL".into());
             }
@@ -52,50 +49,8 @@ impl Emitter<'_> {
                     return Err(format!("Unsupported FIRRTL unary operator {op:?}"));
                 }
             }
-            expr.push_inputs(&mut stack);
-            if let Expr::Case(_, selector, arms, _) = expr {
-                stack.push(*selector);
-                stack.extend(arms.iter().map(|(_, branch)| *branch));
-            }
-            for source in stack.drain(..) {
-                if source >= index {
-                    return Err(format!(
-                        "Invalid operand {source} for expression {index} in {}",
-                        self.m.name
-                    ));
-                }
-            }
             if let Expr::Binary(_, op, a, b) = expr {
                 crate::infix_width(op, self.m.exprs[*a].width(), self.m.exprs[*b].width())?;
-            }
-        }
-        // Check statement operands before the builder creates any
-        // implicit casts or register holds. These IDs are client-local.
-        let mut statements: Vec<_> = self
-            .m
-            .processes
-            .iter()
-            .flat_map(|p| &p.statements)
-            .collect();
-        while let Some(stmt) = statements.pop() {
-            match stmt {
-                Statement::Assign(a) => self.m.check_id(a.expr)?,
-                Statement::When { condition, yes, no } => {
-                    self.m.check_id(*condition)?;
-                    statements.extend(yes);
-                    statements.extend(no);
-                }
-            }
-        }
-        for p in &self.m.write_ports {
-            for id in [p.addr, p.data, p.enable] {
-                self.m.check_id(id)?;
-            }
-        }
-        for p in &self.m.sync_read_ports {
-            self.m.check_id(p.addr)?;
-            if let Some(id) = p.enable {
-                self.m.check_id(id)?;
             }
         }
         Ok(())

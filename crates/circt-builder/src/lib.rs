@@ -8,6 +8,7 @@ mod memory;
 mod model;
 mod packed;
 mod state;
+mod wrapper;
 
 use emit::{Annotation, Emitter, Interface, Metadata};
 use indexmap::IndexMap;
@@ -15,6 +16,7 @@ pub use infix::infix_width;
 pub use model::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+pub use wrapper::{emit_wrapper, ExternalPort, ExternalType};
 
 pub const FIRRTL_VERSION: &str = "5.1.0";
 

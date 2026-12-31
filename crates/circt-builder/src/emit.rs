@@ -15,6 +15,10 @@ pub(crate) struct Interface {
     pub ports: IndexMap<String, Port>,
     #[serde(default)]
     pub buffers: IndexMap<String, String>,
+    // Fixed imported interfaces may contain physical clocks. Ordinary
+    // frontend pins are integers, including their clock and reset pins.
+    #[serde(skip)]
+    pub clocks: HashSet<String>,
 }
 
 impl Interface {
@@ -55,6 +59,7 @@ impl Interface {
         Ok(Self {
             name: module.name.clone(),
             buffers: packed::buffer_outputs(module, &ports),
+            clocks: HashSet::new(),
             ports,
         })
     }
@@ -244,8 +249,8 @@ impl<'a> Emitter<'a> {
         let start = self.lines.len();
         self.declare_ports()?;
         self.parameters()?;
-        self.prepare_drivers()?;
         self.validate_graph()?;
+        self.prepare_drivers()?;
         self.m.size_operands()?;
         self.prepare_state()?;
         self.prepare_assignments()?;
@@ -404,7 +409,6 @@ impl<'a> Emitter<'a> {
             self.widths.entry(reg.name.clone()).or_insert(reg.width);
         }
         for assignment in &self.m.assigns {
-            self.m.check_id(assignment.expr)?;
             self.widths
                 .entry(assignment.target.clone())
                 .or_insert(self.m.exprs[assignment.expr].width());
@@ -426,9 +430,6 @@ impl<'a> Emitter<'a> {
                     .ports
                     .get(pin)
                     .ok_or_else(|| format!("Unknown port {}.{pin}", instance.module_name))?;
-                if let Binding::Value(id) = signal {
-                    self.m.check_id(*id)?;
-                }
                 if port.direction != Direction::Out {
                     continue;
                 }
@@ -543,7 +544,12 @@ impl<'a> Emitter<'a> {
                 let binding = instance.connections.get(&port.name);
                 if port.direction == Direction::Out {
                     if let Some(Binding::Signal(target)) = binding {
-                        let rhs = crate::expr::resize(pin, port.width, self.width(target)?)?;
+                        let value = if child.clocks.contains(&port.name) {
+                            format!("asUInt({pin})")
+                        } else {
+                            pin
+                        };
+                        let rhs = crate::expr::resize(value, port.width, self.width(target)?)?;
                         writeln!(&mut self.lines, "    connect {}, {rhs}", self.names[target])
                             .unwrap();
                     }
@@ -556,7 +562,11 @@ impl<'a> Emitter<'a> {
                         Some(Binding::Signal(source)) => self.signal(source, port.width)?,
                         Some(Binding::Value(id)) => self.resized(*id, port.width)?,
                     };
-                    writeln!(&mut self.lines, "    connect {pin}, {rhs}").unwrap();
+                    if child.clocks.contains(&port.name) {
+                        writeln!(&mut self.lines, "    connect {pin}, asClock({rhs})").unwrap();
+                    } else {
+                        writeln!(&mut self.lines, "    connect {pin}, {rhs}").unwrap();
+                    }
                 }
             }
         }

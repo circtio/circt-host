@@ -68,6 +68,68 @@ impl Module {
         self.assigns.last_mut().unwrap()
     }
 
+    /// Validate the shared expression graph and every root before indexing
+    /// it. Independent of the target dialect and of any FIRRTL rewrites.
+    pub fn validate_expressions(&self) -> Result<(), String> {
+        let mut stack = Vec::new();
+        for (index, expr) in self.exprs.iter().enumerate() {
+            if !valid_width(expr.width()) {
+                return Err(format!("Invalid FIRRTL expression width {}", expr.width()));
+            }
+            if let Expr::Case(_, selector, arms, default) = expr {
+                // Even a case with no labels can reference an invalid selector.
+                stack.push(*selector);
+                stack.extend(arms.iter().map(|(_, branch)| *branch));
+                stack.extend(*default);
+            } else {
+                expr.push_inputs(&mut stack);
+            }
+            for source in stack.drain(..) {
+                if source >= index {
+                    return Err(format!(
+                        "Invalid operand {source} for expression {index} in {}",
+                        self.name
+                    ));
+                }
+            }
+        }
+        for assignment in &self.assigns {
+            self.check_id(assignment.expr)?;
+        }
+        for instance in &self.instances {
+            for binding in instance.connections.values() {
+                if let Binding::Value(id) = binding {
+                    self.check_id(*id)?;
+                }
+            }
+        }
+        // Check statement operands before the builder creates any
+        // implicit casts or register holds. These IDs are client-local.
+        let mut statements: Vec<_> = self.processes.iter().flat_map(|p| &p.statements).collect();
+        while let Some(stmt) = statements.pop() {
+            match stmt {
+                Statement::Assign(a) => self.check_id(a.expr)?,
+                Statement::When { condition, yes, no } => {
+                    self.check_id(*condition)?;
+                    statements.extend(yes);
+                    statements.extend(no);
+                }
+            }
+        }
+        for p in &self.write_ports {
+            for id in [p.addr, p.data, p.enable] {
+                self.check_id(id)?;
+            }
+        }
+        for p in &self.sync_read_ports {
+            self.check_id(p.addr)?;
+            if let Some(id) = p.enable {
+                self.check_id(id)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn check_id(&self, id: Id) -> Result<(), String> {
         if id < self.exprs.len() {
             Ok(())
