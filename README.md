@@ -7,7 +7,7 @@ uses this library. A Rust or C client can use it independently.
 ~~~text
       Rust builder or frontend construction batch
                             |
-                 annotated FIRRTL 5.1.0 <---- FIRRTL / Chisel
+           FIRRTL 5.1.0 (v1) or 7.0.0 (v2) <---- FIRRTL / Chisel
                             |
                     pinned CIRCT passes
                             |

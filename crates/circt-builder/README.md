@@ -92,6 +92,19 @@ request inference. An explicit width of zero is valid for unsigned
 integers. The v2 emitter produces FIRRTL 7.0.0. The earlier construction
 format continues to emit FIRRTL 5.1.0.
 
+A `preset` is an ordered array of decimal strings, one per scalar leaf
+in declaration and vector-index order. Presets supply power-on values.
+A clocked or asynchronous reset still uses the register’s `init` value.
+A memory bank’s optional `initial` holds exactly one word per address.
+Use images for small tables. The compiler emits constant vectors for ROMs
+and individual registers for writable images. Banks without an image
+remain FIRRTL memories.
+
+Module `domains` declare a class, properties and the associated port or
+wire IDs. The compiler infers missing associations and rejects accidental
+crossings. A `domain_cast` is an explicit assertion by the author.
+The author supplies any synchronizer logic the design requires.
+
 Read the [C adder](../../test/design.c) or run the [typed examples](tests/typed.rs)
 with `cargo test --locked -p circt-builder --test typed`. The
 [extension tests](tests/advanced.rs) cover specialized operations. Use the

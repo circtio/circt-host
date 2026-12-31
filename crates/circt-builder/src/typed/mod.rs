@@ -5,10 +5,13 @@
 mod emit;
 mod extensions;
 mod infer;
+mod presets;
 mod types;
 
 use crate::{emit::Result, Emission, Id, Origin};
-pub use extensions::{Annotation, External, Layer, LayerStyle, Metadata, Parameter, Property};
+pub use extensions::{
+    Annotation, Domain, External, Layer, LayerStyle, Metadata, Parameter, Property,
+};
 use indexmap::{IndexMap, IndexSet};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -16,6 +19,10 @@ pub use types::{Field, Type};
 
 pub const FORMAT: &str = "circt.construction.v2";
 pub const FIRRTL_VERSION: &str = "7.0.0";
+
+fn image_cell(name: &str, index: usize) -> String {
+    format!("_circt_init_{name}_{index}")
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -36,6 +43,8 @@ pub struct Module {
     pub external: Option<External>,
     #[serde(default)]
     pub objects: Vec<Metadata>,
+    #[serde(default)]
+    pub domains: Vec<Domain>,
     #[serde(default)]
     pub annotations: Vec<Annotation>,
     #[serde(default)]
@@ -83,6 +92,10 @@ pub enum Operation {
     ReadProbe {
         arg: Id,
     },
+    DomainCast {
+        arg: Id,
+        domains: Vec<String>,
+    },
     Contract {
         name: String,
         arg: Id,
@@ -96,6 +109,7 @@ pub enum Operation {
         sync: bool,
         #[serde(default)]
         read_under_write: ReadUnderWrite,
+        initial: Option<Vec<String>>,
     },
     Read {
         memory: Id,
@@ -128,6 +142,7 @@ pub enum Operation {
         clock: Id,
         reset: Option<Id>,
         init: Option<Id>,
+        preset: Option<Vec<String>>,
     },
     Instance {
         name: String,

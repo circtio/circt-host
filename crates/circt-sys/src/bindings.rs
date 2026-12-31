@@ -1107,6 +1107,11 @@ pub const CIRCT_FIRTOOL_BUILD_MODE_DEFAULT: CirctFirtoolBuildMode = 0;
 pub const CIRCT_FIRTOOL_BUILD_MODE_DEBUG: CirctFirtoolBuildMode = 1;
 pub const CIRCT_FIRTOOL_BUILD_MODE_RELEASE: CirctFirtoolBuildMode = 2;
 pub type CirctFirtoolBuildMode = ::std::os::raw::c_uint;
+pub const CIRCT_FIRTOOL_DOMAIN_MODE_DISABLE: CirctFirtoolDomainMode = 0;
+pub const CIRCT_FIRTOOL_DOMAIN_MODE_CHECK: CirctFirtoolDomainMode = 1;
+pub const CIRCT_FIRTOOL_DOMAIN_MODE_INFER: CirctFirtoolDomainMode = 2;
+pub const CIRCT_FIRTOOL_DOMAIN_MODE_INFER_ALL: CirctFirtoolDomainMode = 3;
+pub type CirctFirtoolDomainMode = ::std::os::raw::c_uint;
 unsafe extern "C" {
     pub fn circtFirtoolOptionsCreateDefault() -> CirctFirtoolFirtoolOptions;
 }
@@ -1133,6 +1138,12 @@ unsafe extern "C" {
 }
 unsafe extern "C" {
     pub fn circtFirtoolOptionsSetNoDedup(options: CirctFirtoolFirtoolOptions, value: bool);
+}
+unsafe extern "C" {
+    pub fn circtFirtoolOptionsSetDomainMode(
+        options: CirctFirtoolFirtoolOptions,
+        arg1: CirctFirtoolDomainMode,
+    );
 }
 unsafe extern "C" {
     pub fn circtFirtoolPopulatePreprocessTransforms(

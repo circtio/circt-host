@@ -15,6 +15,9 @@ struct Scope {
     values: Vec<Value>,
     names: HashSet<String>,
     banks: indexmap::IndexMap<Id, memory::Bank>,
+    domains: HashSet<String>,
+    associations: IndexMap<Id, Vec<String>>,
+    split_inputs: IndexMap<String, String>,
 }
 
 impl Scope {
@@ -38,6 +41,67 @@ impl Scope {
             return Err(format!("Value {id} is not a connection destination"));
         }
         Ok(&value.text)
+    }
+
+    // Only writes go to the next-state wire. Reads, guards and dynamic
+    // array indices must continue to see the pre-edge register value.
+    fn write_target(&self, id: Id) -> Result<std::borrow::Cow<'_, str>> {
+        let original = self.sink(id)?;
+        let end = original.find(['.', '[']).unwrap_or(original.len());
+        if let Some(next) = self.split_inputs.get(&original[..end]) {
+            return Ok(format!("{next}{}", &original[end..]).into());
+        }
+        Ok(original.into())
+    }
+
+    fn split_register(&mut self, op: &Operation, out: &mut String, loc: &str) -> Result<String> {
+        let Operation::Reg {
+            name,
+            r#type,
+            clock,
+            reset,
+            init,
+            preset: Some(words),
+        } = op
+        else {
+            unreachable!();
+        };
+        let ty = r#type.render()?;
+        let next = format!("_circt_next_{name}");
+        self.declare(name)?;
+        self.declare(&next)?;
+        writeln!(out,"    wire {name}: {ty}{loc}\n    wire {next}: {ty}{loc}\n    connect {next}, {name}{loc}").unwrap();
+        for cell in presets::cells(name, r#type, words)? {
+            self.declare(&cell.name)?;
+            let (key, field, clk, ty) = (
+                &cell.name,
+                &cell.selector,
+                self.source(*clock)?,
+                cell.ty.render()?,
+            );
+            match (reset, init) {
+                (None, None) => writeln!(out, "    reg {key}: {ty}, {clk}{loc}"),
+                (Some(r), Some(i)) => writeln!(
+                    out,
+                    "    regreset {key}: {ty}, {clk}, {}, {}{field}{loc}",
+                    self.source(*r)?,
+                    self.source(*i)?
+                ),
+                _ => {
+                    return Err(format!(
+                        "Register {name} needs both a reset and an initial value"
+                    ))
+                }
+            }
+            .unwrap();
+            writeln!(
+                out,
+                "    connect {name}{field}, {key}{loc}\n    connect {key}, {next}{field}{loc}"
+            )
+            .unwrap();
+        }
+        self.split_inputs.insert(name.clone(), next);
+        Ok(name.clone())
     }
 
     fn declare(&mut self, name: &str) -> Result<()> {
@@ -213,6 +277,22 @@ impl Scope {
                 reference = false;
                 name.clone()
             }
+            DomainCast { arg, domains } => {
+                reference = false;
+                if domains.is_empty() || domains.iter().any(|d| !self.domains.contains(d)) {
+                    return Err(format!("Expected declared domains, got {domains:?}"));
+                }
+                let symbol = format!("_circt_{}", self.values.len());
+                self.declare(&symbol)?;
+                writeln!(
+                    out,
+                    "    node {symbol} = unsafe_domain_cast({}, {}){loc}",
+                    self.source(*arg)?,
+                    domains.join(", ")
+                )
+                .unwrap();
+                symbol
+            }
             Memory { .. } | Read { .. } | Write { .. } => {
                 reference = false;
                 self.memory_item(op, out, loc)?
@@ -224,16 +304,32 @@ impl Scope {
                     Output { .. } => "output",
                     _ => "wire",
                 };
-                writeln!(out, "    {kind} {name}: {}{loc}", r#type.render()?).unwrap();
+                let association = self
+                    .associations
+                    .get(&self.values.len())
+                    .map(|domains| format!(" domains [{}]", domains.join(", ")))
+                    .unwrap_or_default();
+                writeln!(
+                    out,
+                    "    {kind} {name}: {}{association}{loc}",
+                    r#type.render()?
+                )
+                .unwrap();
                 // Inputs can have flipped members. CIRCT checks direction on the selected leaf.
                 name.clone()
             }
+            Reg {
+                r#type: Type::Bundle { .. } | Type::Vec { .. },
+                preset: Some(_),
+                ..
+            } => self.split_register(op, out, loc)?,
             Reg {
                 name,
                 r#type,
                 clock,
                 reset,
                 init,
+                ..
             } => {
                 self.declare(name)?;
                 let ty = r#type.render()?;
@@ -418,12 +514,12 @@ impl Scope {
                 Action::Connect { dst, src } => writeln!(
                     out,
                     "{pad}connect {}, {}{loc}",
-                    self.sink(*dst)?,
+                    self.write_target(*dst)?,
                     self.source(*src)?
                 )
                 .unwrap(),
                 Action::Invalidate { dst } => {
-                    writeln!(out, "{pad}invalidate {}{loc}", self.sink(*dst)?).unwrap()
+                    writeln!(out, "{pad}invalidate {}{loc}", self.write_target(*dst)?).unwrap()
                 }
                 Action::When {
                     cond,
@@ -471,6 +567,38 @@ impl Module {
         let mut scope = Scope::default();
         let mut ports = String::new();
         let mut body = String::new();
+        // FIRRTL requires a port's domain to be in scope when the port
+        // is parsed. Define a Domain output before any associated data
+        // ports, then drive it with the module's concrete domain instance.
+        // Domain outputs disappear during inference, before HW projection.
+        for domain in &self.domains {
+            scope.declare(&domain.name)?;
+            scope.domains.insert(domain.name.clone());
+            body.push_str(&domain.instance()?);
+            let alias = format!("_circt_domain_{}", domain.name);
+            let mut port_used = false;
+            for &id in &domain.signals {
+                let binding = match self.items.get(id).map(|item| &item.operation) {
+                    Some(Operation::Input { .. } | Operation::Output { .. }) => {
+                        if !port_used {
+                            port_used = true;
+                            scope.declare(&alias)?;
+                            writeln!(ports, "    output {alias}: Domain of {}", domain.class_name)
+                                .unwrap();
+                            writeln!(body, "    domain_define {alias} = {}", domain.name).unwrap();
+                        }
+                        &alias
+                    }
+                    Some(Operation::Wire { .. }) => &domain.name,
+                    _ => return Err(format!("Domain association {id} is not a port or wire")),
+                };
+                scope
+                    .associations
+                    .entry(id)
+                    .or_default()
+                    .push(binding.clone());
+            }
+        }
         for (id, item) in self.items.iter().enumerate() {
             let loc = location(files, &item.loc)?;
             let target = if matches!(

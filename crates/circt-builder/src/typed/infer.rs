@@ -151,7 +151,7 @@ impl Operation {
             },
             Self::Field { arg, name } => at(arg)?.field(name).cloned(),
             Self::At { arg, .. } | Self::Index { arg, .. } => at(arg)?.element().cloned(),
-            Self::Node { arg, .. } => at(arg).cloned(),
+            Self::Node { arg, .. } | Self::DomainCast { arg, .. } => at(arg).cloned(),
             Self::Prim {
                 name, args, params, ..
             } => Type::primitive(

@@ -82,7 +82,10 @@ bytecode, interface and hierarchy.
 | `build-model` | `backend` and `target`, optional `cache`, `debug`, `files` and `options` | UTF-8 model directory |
 
 The typed export targets are `firrtl`, `firrtl_mlir`, `hw_mlir`,
-`system_verilog`, `formal` and `bmc`. A bounded check returns
+`verilog_mlir`, `system_verilog`, `formal` and `bmc`. `hw_mlir` retains
+property, verification and temporal operations. `verilog_mlir` prepares
+that module for an external RTL emitter, including the lowering of
+sampled history into clocked state. A bounded check returns
 `passed`, `bound` and `checks`. Each check includes the test name,
 verdict and exact tool output. A solver error or a missing assertion
 is a diagnostic. A passing result only covers the requested bound.

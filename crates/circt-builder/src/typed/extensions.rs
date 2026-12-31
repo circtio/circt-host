@@ -102,6 +102,46 @@ pub enum Property {
     },
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Domain {
+    pub name: String,
+    #[serde(rename = "class")]
+    pub class_name: String,
+    pub fields: IndexMap<String, Property>,
+    pub signals: Vec<Id>,
+}
+
+impl Domain {
+    fn declaration(&self) -> Result<String> {
+        let mut out = format!("  domain {}:\n", ident(&self.class_name)?);
+        for (field, property) in &self.fields {
+            if !matches!(
+                property,
+                Property::String { .. } | Property::Bool { .. } | Property::Integer { .. }
+            ) {
+                return Err(format!("Invalid domain field {field}"));
+            }
+            writeln!(out, "    {}: {}", ident(field)?, property.ty()?).unwrap();
+        }
+        Ok(out)
+    }
+
+    pub(super) fn instance(&self) -> Result<String> {
+        let fields = self
+            .fields
+            .values()
+            .map(Property::value)
+            .collect::<Result<Vec<_>>>()?;
+        Ok(format!(
+            "    domain {} of {}({})\n",
+            ident(&self.name)?,
+            ident(&self.class_name)?,
+            fields.join(", ")
+        ))
+    }
+}
+
 impl Property {
     fn ty(&self) -> Result<String> {
         Ok(match self {
@@ -192,6 +232,45 @@ impl Module {
                     json!({"class":"firrtl.transforms.BlackBoxInlineAnno","target":target,
                     "name":format!("{}.sv",self.name),"text":text}),
                 );
+            }
+        }
+        let writers: HashSet<_> = self
+            .items
+            .iter()
+            .filter_map(|item| match item.operation {
+                Operation::Write { memory, .. } => Some(memory),
+                _ => None,
+            })
+            .collect();
+        for (id, item) in self.items.iter().enumerate() {
+            match &item.operation {
+                Operation::Reg {
+                    name,
+                    r#type,
+                    preset: Some(data),
+                    ..
+                } => {
+                    for cell in presets::cells(name, r#type, data)? {
+                        cell.annotate(&target, annotations)?;
+                    }
+                }
+                Operation::Memory {
+                    name,
+                    r#type,
+                    initial: Some(words),
+                    ..
+                } if writers.contains(&id) => {
+                    for (index, raw) in words.iter().enumerate() {
+                        let cell = presets::Cell {
+                            name: image_cell(name, index),
+                            ty: r#type,
+                            selector: String::new(),
+                            data: raw,
+                        };
+                        cell.annotate(&target, annotations)?;
+                    }
+                }
+                _ => (),
             }
         }
         for annotation in &self.annotations {
@@ -286,6 +365,14 @@ impl Circuit {
         for m in &self.modules {
             m.emit_annotations(&self.top, &mut annotations)?;
             check_layers(&m.body, &layers, "")?;
+            for domain in &m.domains {
+                let class = &domain.class_name;
+                let body = domain.declaration()?;
+                if names.contains(class) || classes.get(class).is_some_and(|prev| prev != &body) {
+                    return Err(format!("Conflicting domain kind {class}"));
+                }
+                classes.insert(class, body);
+            }
             for object in &m.objects {
                 let class = &object.class_name;
                 let body = object.declaration()?;

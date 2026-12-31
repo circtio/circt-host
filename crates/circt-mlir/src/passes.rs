@@ -68,6 +68,14 @@ impl Module<'_> {
                 options.0,
                 sys::CIRCT_FIRTOOL_PRESERVE_VALUES_MODE_NAMED,
             );
+            if scalar {
+                // FIRRTL 7 permits partial domain associations. Never erase
+                // them before checking the circuit, including public ports.
+                sys::circtFirtoolOptionsSetDomainMode(
+                    options.0,
+                    sys::CIRCT_FIRTOOL_DOMAIN_MODE_INFER_ALL,
+                );
+            }
             sys::circtFirtoolOptionsSetNoDedup(options.0, true);
             if sys::circtFirtoolPopulatePreprocessTransforms(pm.0, options.0).value == 0
                 || sys::circtFirtoolPopulateCHIRRTLToLowFIRRTL(pm.0, options.0).value == 0

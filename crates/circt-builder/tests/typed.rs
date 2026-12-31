@@ -79,6 +79,21 @@ fn typed_memories_keep_ports_and_forwarding_explicit() {
         *bad["modules"][0]["items"].pointer_mut(field).unwrap() = v;
         assert!(build(bad).is_err(), "accepted {field}");
     }
+    let mut image = g.clone();
+    image["modules"][0]["items"][4]["initial"] = json!(vec!["239"; 16]);
+    let built = build(image.clone()).unwrap();
+    let text = built["firrtl"].as_str().unwrap();
+    assert_eq!(text.matches("circt_rb_preset_v1_8_ef").count(), 16);
+    assert!(text.contains("bank[addr]"));
+    for words in [
+        json!([]),
+        json!(["1"]),
+        json!(vec!["256"; 16]),
+        json!(vec!["x"; 16]),
+    ] {
+        image["modules"][0]["items"][4]["initial"] = words;
+        assert!(build(image.clone()).is_err());
+    }
     g["modules"][0]["items"][4]["read_under_write"] = json!("undefined");
     assert!(build(g).unwrap()["firrtl"]
         .as_str()
@@ -108,5 +123,74 @@ fn clocked_verification_is_structured_and_located() {
         let mut bad_graph = g.clone();
         bad_graph["modules"][0]["body"][2][key] = bad;
         assert!(build(bad_graph).is_err(), "accepted {key}");
+    }
+}
+
+#[test]
+fn named_domains_are_defined_before_associations_and_casts_are_checked() {
+    let graph = json!({
+        "format":"circt.construction.v2","top":"Domains",
+        "modules":[{"name":"Domains","domains":[
+            {"name":"source","class":"Supply","signals":[0],"fields":{"volts":{"kind":"integer","value":"1"}}},
+            {"name":"dest","class":"Supply","signals":[1],"fields":{"volts":{"kind":"integer","value":"2"}}}
+        ], "items":[
+            {"op":"input","name":"a","type":{"kind":"uint","width":6}},
+            {"op":"output","name":"b","type":{"kind":"uint"}},
+            {"op":"domain_cast","arg":0,"domains":["dest"]}
+        ], "body":[{"op":"connect","dst":1,"src":2}]}]
+    });
+    let built = build(graph.clone()).unwrap();
+    let fir = built["firrtl"].as_str().unwrap();
+    assert!(fir.find("Domain of Supply").unwrap() < fir.find("input a:").unwrap());
+    assert_eq!(fir.matches("domain Supply:").count(), 1);
+    assert!(fir.contains("domain_define _circt_domain_dest = dest"));
+    assert!(fir.contains("output b: UInt<6> domains [_circt_domain_dest]"));
+    assert!(fir.contains("unsafe_domain_cast(a, dest)"));
+    for (path, value) in [
+        ("/domains/0/name", json!("dest")),
+        ("/domains/1/class", json!("Bad name")),
+        ("/domains/0/signals", json!([2])),
+        (
+            "/domains/0/fields/volts",
+            json!({"kind":"string","value":"one"}),
+        ),
+        ("/items/2/domains", json!(["undeclared"])),
+        ("/items/2/domains", json!([])),
+    ] {
+        let mut bad = graph.clone();
+        *bad["modules"][0].pointer_mut(path).unwrap() = value;
+        assert!(build(bad).is_err(), "accepted {path}");
+    }
+}
+
+#[test]
+fn aggregate_presets_split_writes_from_reads_and_reject_truncation() {
+    let graph = json!({
+        "format":"circt.construction.v2","top":"State",
+        "modules":[{"name":"State","items":[
+            {"op":"input","name":"clk","type":{"kind":"clock"}},
+            {"op":"input","name":"data","type":{"kind":"sint","width":5}},
+            {"op":"reg","name":"s","clock":0,"type":{"kind":"vec","length":2,
+                "element":{"kind":"sint","width":5}},"preset":["-2","15"]},
+            {"op":"at","arg":2,"index":1},
+            {"op":"output","name":"q","type":{"kind":"sint","width":5}}
+        ],"body":[{"op":"connect","dst":3,"src":1},{"op":"connect","dst":4,"src":3}]}]
+    });
+    let built = build(graph.clone()).unwrap();
+    let fir = built["firrtl"].as_str().unwrap();
+    assert!(fir.contains("circt_rb_preset_v1_5_1e"));
+    assert!(fir.contains("circt_rb_preset_v1_5_f"));
+    assert!(fir.contains("connect _circt_next_s[1], data"));
+    assert!(fir.contains("connect q, s[1]"));
+    for bad in [
+        json!([]),
+        json!(["1"]),
+        json!(["0", "1", "2"]),
+        json!(["-17", "0"]),
+        json!(["0", "16"]),
+    ] {
+        let mut copy = graph.clone();
+        copy["modules"][0]["items"][2]["preset"] = bad;
+        assert!(build(copy).is_err());
     }
 }

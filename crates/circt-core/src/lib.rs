@@ -82,7 +82,7 @@ impl Context {
             serde_json::from_slice(data).map_err(|e| format!("Invalid {op} request: {e}"))?;
         let response = match op {
             "build" => builder::build(value)?,
-            "typed.export" => typed_export::export(value)?,
+            "typed.export" => typed_export::export(&self.tools, value)?,
             "specialize" => builder::specialize(value)?,
             #[cfg(feature = "import")]
             name if name.starts_with("import.") => import::request(&self.tools, name, value)?,

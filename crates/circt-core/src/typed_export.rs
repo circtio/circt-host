@@ -11,6 +11,7 @@ enum Target {
     FirrtlMlir,
     HwMlir,
     SystemVerilog,
+    VerilogMlir,
     Formal,
     Bmc,
 }
@@ -29,7 +30,7 @@ fn run(tool: &str, args: &[&str], input: &str) -> Result<String, String> {
     String::from_utf8(result).map_err(|e| e.to_string())
 }
 
-pub(super) fn export(value: Value) -> Result<Value, String> {
+pub(super) fn export(tools: &Toolchain, value: Value) -> Result<Value, String> {
     let Request {
         circuit,
         target,
@@ -37,10 +38,16 @@ pub(super) fn export(value: Value) -> Result<Value, String> {
     } = serde_json::from_value(value).map_err(|e| format!("Invalid typed export: {e}"))?;
     let top = circuit.top.clone();
     let generated = circuit.emit()?;
+    // Writable image presets are stored as FIRRTL annotations, then
+    // materialized as seq.firreg attributes in the same worker used by
+    // compilation and replay. Apply this before any RTL or formal lowering.
+    let presets = generated.firrtl.contains("circt_rb_preset_v1_");
+    let past = generated.firrtl.contains("intrinsic(circt_ltl_past");
     let format = match target {
         Target::Firrtl => "--parse-only",
         Target::FirrtlMlir => "--ir-fir",
-        Target::HwMlir | Target::Formal | Target::Bmc => "--ir-hw",
+        Target::HwMlir | Target::Formal | Target::Bmc | Target::VerilogMlir => "--ir-hw",
+        Target::SystemVerilog if presets || past => "--ir-hw",
         Target::SystemVerilog => "--verilog",
     };
     let mut output = run(
@@ -50,6 +57,7 @@ pub(super) fn export(value: Value) -> Result<Value, String> {
             format,
             "--mlir-disable-threading",
             "--preserve-aggregate=none",
+            "--domain-mode=infer-all",
             "--mlir-print-debuginfo",
             "--disable-all-randomization",
             "-o",
@@ -58,6 +66,42 @@ pub(super) fn export(value: Value) -> Result<Value, String> {
         ],
         &generated.firrtl,
     )?;
+    if presets && format == "--ir-hw" {
+        let bytes = tools.host("firrtl-attributes", &[] as &[&str], output.as_bytes())?;
+        output = String::from_utf8(bytes).map_err(|e| e.to_string())?;
+    }
+    if past && format == "--ir-hw" && target != Target::HwMlir {
+        // The pinned SV emitter can print an empty operand for ltl.past.
+        // Sample the input on its own clock before either formal or SV
+        // conversion, preserving the original source locations.
+        output = run(
+            "circt-opt",
+            &[
+                "--lower-ltl-to-core",
+                "--lower-seq-shiftreg",
+                "--canonicalize",
+                "--cse",
+                "--mlir-print-debuginfo",
+                "--mlir-disable-threading",
+            ],
+            &output,
+        )?;
+    }
+    if target == Target::SystemVerilog && format == "--ir-hw" {
+        output = run(
+            "firtool",
+            &[
+                "--format=mlir",
+                "--verilog",
+                "--mlir-disable-threading",
+                "--disable-all-randomization",
+                "-o",
+                "-",
+                "-",
+            ],
+            &output,
+        )?;
+    }
     match target {
         Target::Firrtl => output = generated.firrtl,
         Target::Formal | Target::Bmc => {
