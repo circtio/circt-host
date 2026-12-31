@@ -75,3 +75,25 @@ nine-bit values.
 - Use `emit_wrapper` to declare the fixed integer and clock interfaces of an
   existing module. The native design's `wrap` operation derives these types
   from verified hardware and links the implementation.
+
+## Typed construction v2
+
+Use `typed::Circuit` to express a generator that needs inference, flipped
+bundles, vectors, selectable instances or clocked checks. One circuit
+contains ordered module definitions. Each module owns an `items` array.
+An item such as a port, operation, register, memory port or instance
+references earlier items by zero-based index. A separate `body` preserves
+the source order of connections and nested conditionals, including
+last-connect priority. An optional location carries a path and line number.
+
+The arithmetic operations `add_wrap` and `sub_wrap` preserve the maximum
+operand width. `add` and `sub` keep the extra result bit. Omit a width to
+request inference. An explicit width of zero is valid for unsigned
+integers. The v2 emitter produces FIRRTL 7.0.0. The earlier construction
+format continues to emit FIRRTL 5.1.0.
+
+Read the [C adder](../../test/design.c) or run the [typed examples](tests/typed.rs)
+with `cargo test --locked -p circt-builder --test typed`. The
+[extension tests](tests/advanced.rs) cover specialized operations. Use the
+[host API](../../ABI.md) to verify or lower a design and to preserve
+verification and property metadata on export.

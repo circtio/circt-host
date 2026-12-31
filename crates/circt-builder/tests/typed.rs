@@ -85,3 +85,28 @@ fn typed_memories_keep_ports_and_forwarding_explicit() {
         .unwrap()
         .contains("read-latency => 1"));
 }
+
+#[test]
+fn clocked_verification_is_structured_and_located() {
+    let mut g = sample();
+    let action = json!({"op":"verify", "kind":"assert", "clock":0, "enable":1, "predicate":1,
+                      "name":"limit", "message":"out of \"range\"\n", "loc":["verify.rb",9]});
+    g["modules"][0]["body"].as_array_mut().unwrap().push(action);
+    assert!(build(g.clone()).unwrap()["firrtl"]
+        .as_str()
+        .unwrap()
+        .contains(
+            "assert(clock, reset, reset, \"out of \\\"range\\\"\\n\") : limit @[verify.rb 9:1]"
+        ));
+    for (key, bad) in [
+        ("name", json!("in ject")),
+        ("kind", json!("probe")),
+        ("predicate", json!(null)),
+        ("enable", json!(999)),
+        ("args", json!([1])),
+    ] {
+        let mut bad_graph = g.clone();
+        bad_graph["modules"][0]["body"][2][key] = bad;
+        assert!(build(bad_graph).is_err(), "accepted {key}");
+    }
+}

@@ -19,15 +19,35 @@ pub struct Field {
 #[derive(Clone, PartialEq, Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Type {
-    Uint { width: Option<u32> },
-    Sint { width: Option<u32> },
+    Probe {
+        element: Box<Type>,
+        #[serde(default)]
+        writable: bool,
+        layer: Option<String>,
+    },
+    Const {
+        element: Box<Type>,
+    },
+    Uint {
+        width: Option<u32>,
+    },
+    Sint {
+        width: Option<u32>,
+    },
     Bool,
     Clock,
     Reset,
     AsyncReset,
-    Analog { width: u32 },
-    Vec { length: u32, element: Box<Type> },
-    Bundle { fields: Vec<Field> },
+    Analog {
+        width: u32,
+    },
+    Vec {
+        length: u32,
+        element: Box<Type>,
+    },
+    Bundle {
+        fields: Vec<Field>,
+    },
 }
 
 impl Type {
@@ -46,6 +66,20 @@ impl Type {
             Sint { width: w } => width("SInt", *w),
             Analog { width: w } => width("Analog", Some(*w)),
             Bool => Ok("UInt<1>".into()),
+            Probe {
+                element,
+                writable,
+                layer,
+            } => {
+                let kind = if *writable { "RWProbe" } else { "Probe" };
+                let color = if let Some(name) = layer {
+                    format!(", {}", super::extensions::layer_name(name)?)
+                } else {
+                    String::new()
+                };
+                Ok(format!("{kind}<{}{color}>", element.render()?))
+            }
+            Const { element } => Ok(format!("const {}", element.render()?)),
             Clock => Ok("Clock".into()),
             Reset => Ok("Reset".into()),
             AsyncReset => Ok("AsyncReset".into()),

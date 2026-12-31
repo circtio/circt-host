@@ -22,6 +22,34 @@ static char *query(uint64_t design, const char *op, const char *data, size_t *le
   return bytes(result, len);
 }
 
+/* v2 uses the same ABI and tagged input kind. Width inference happens
+   during compilation, so the caller can leave the output unsized. */
+static void typed_adder(uint64_t ctx) {
+  const char *batch =
+      "{\"format\":\"circt.construction.v2\",\"top\":\"Sum\","
+      "\"modules\":[{\"name\":\"Sum\",\"items\":["
+      "{\"op\":\"input\",\"name\":\"a\",\"type\":{\"kind\":\"uint\",\"width\":8}},"
+      "{\"op\":\"input\",\"name\":\"b\",\"type\":{\"kind\":\"uint\",\"width\":8}},"
+      "{\"op\":\"output\",\"name\":\"q\",\"type\":{\"kind\":\"uint\"}},"
+      "{\"op\":\"prim\",\"name\":\"add\",\"args\":[0,1],\"loc\":[\"test.c\",7]}],"
+      "\"body\":[{\"op\":\"connect\",\"dst\":2,\"src\":3}]}]}";
+  uint64_t design = circtio_compile(ctx, CIRCTIO_BUILDER, (const uint8_t *)batch,
+                                    strlen(batch), NULL, 0, 0);
+  assert(design);
+  size_t len;
+  if (circtio_result_status(design)) free(bytes(design, &len));
+  char *firrtl = query(design, "firrtl", "", &len);
+  assert(strstr(firrtl, "FIRRTL version 7.0.0") && strstr(firrtl, "test.c 7:1"));
+  free(firrtl);
+  char *hw = query(design, "mlir", "", &len);
+  assert(strstr(hw, "hw.module @Sum") && strstr(hw, "i9") && strstr(hw, "comb.add"));
+  free(hw);
+  char *bytecode = query(design, "bytecode", "", &len);
+  assert(len > 4 && !memcmp(bytecode, "ML\xefR", 4));
+  free(bytecode);
+  assert(circtio_release(design));
+}
+
 int main(int argc, char **argv) {
   assert(argc == 2);
   const char *batch =
@@ -32,6 +60,7 @@ int main(int argc, char **argv) {
       "{\"binary\":[8,\"+\",0,1]}],\"assigns\":[{\"target\":\"q\",\"expr\":2}]}]}";
   uint64_t ctx = circtio_context_create((const uint8_t *)argv[1], strlen(argv[1]));
   assert(ctx);
+  typed_adder(ctx);
   uint64_t design = circtio_compile(ctx, CIRCTIO_BUILDER, (const uint8_t *)batch,
                                     strlen(batch), NULL, 0, 0);
   assert(design);

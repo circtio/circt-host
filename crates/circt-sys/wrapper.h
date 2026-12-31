@@ -4,6 +4,10 @@
 #include <circt-c/Dialect/FIRRTL.h>
 #include <circt-c/Dialect/Debug.h>
 #include <circt-c/Dialect/Verif.h>
+#include <circt-c/Dialect/Sim.h>
+#include <circt-c/Dialect/LTL.h>
+#include <circt-c/Dialect/OM.h>
+#include <circt-c/Dialect/Emit.h>
 #include <circt-c/Dialect/HW.h>
 #include <circt-c/Dialect/LLHD.h>
 #include <circt-c/Dialect/Moore.h>

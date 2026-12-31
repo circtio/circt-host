@@ -2,6 +2,7 @@
 //! isolated processes. Clients may use the safe Rust API or the C facade.
 pub use circt_backends::*;
 mod compiler;
+mod typed_export;
 pub use circt_builder as builder;
 #[cfg(feature = "import")]
 pub use circt_import as import;
@@ -81,6 +82,7 @@ impl Context {
             serde_json::from_slice(data).map_err(|e| format!("Invalid {op} request: {e}"))?;
         let response = match op {
             "build" => builder::build(value)?,
+            "typed.export" => typed_export::export(value)?,
             "specialize" => builder::specialize(value)?,
             #[cfg(feature = "import")]
             name if name.starts_with("import.") => import::request(&self.tools, name, value)?,
@@ -88,7 +90,7 @@ impl Context {
             name if name.starts_with("raise.") => raise::request(name, value)?,
             name if name.starts_with("rtl.") => rtl::request(&self.tools, name, value)?,
             "capabilities" => {
-                json!({"protocol":1,"release":RELEASE,"verification":true,"builder":true,"typed":builder::typed::FORMAT,"import":cfg!(feature="import")})
+                json!({"protocol":1,"release":RELEASE,"verification":true,"builder":true,"typed":builder::typed::FORMAT,"typed_export":true,"import":cfg!(feature="import")})
             }
             _ => return Err(format!("Unsupported compiler operation {op}")),
         };

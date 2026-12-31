@@ -723,6 +723,18 @@ unsafe extern "C" {
 unsafe extern "C" {
     pub fn mlirGetDialectHandle__verif__() -> MlirDialectHandle;
 }
+unsafe extern "C" {
+    pub fn mlirGetDialectHandle__sim__() -> MlirDialectHandle;
+}
+unsafe extern "C" {
+    pub fn mlirGetDialectHandle__ltl__() -> MlirDialectHandle;
+}
+unsafe extern "C" {
+    pub fn mlirGetDialectHandle__om__() -> MlirDialectHandle;
+}
+unsafe extern "C" {
+    pub fn mlirGetDialectHandle__emit__() -> MlirDialectHandle;
+}
 pub const Input: HWModulePortDirection = 0;
 pub const Output: HWModulePortDirection = 1;
 pub type HWModulePortDirection = ::std::os::raw::c_uint;

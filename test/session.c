@@ -31,9 +31,9 @@ int main(int argc, char **argv) {
       "circuit Register:\n"
       "  public module Register:\n"
       "    input clk: Clock\n"
-      "    input d: UInt<8>\n"
-      "    output q: UInt<8>\n"
-      "    reg state: UInt<8>, clk\n"
+      "    input d: UInt<193>\n"
+      "    output q: UInt<193>\n"
+      "    reg state: UInt<193>, clk\n"
       "    connect state, d\n"
       "    connect q, state\n";
   uint64_t c = circtio_context_create(SLICE(workers));
@@ -59,6 +59,15 @@ int main(int argc, char **argv) {
       "{\"step\":[\"clk\"]},{\"peek\":\"q\"}]";
   char *values = read_reply(circtio_request(sim, SLICE("run"), SLICE(events)));
   assert(!strcmp(values,"[\"42\",\"99\"]"));
+  free(values);
+  /* Exercise the high partial word, a middle word and low bits. */
+  const char *wide = "6277101735389535259221201342969782989221846055454211309901";
+  const char *transfer =
+      "[{\"poke\":[\"d\",\"6277101735389535259221201342969782989221846055454211309901\"]},"
+      "{\"step\":[\"clk\"]},{\"peek\":\"q\"}]";
+  values = read_reply(circtio_request(sim, SLICE("run"), SLICE(transfer)));
+  assert(strlen(values) == strlen(wide) + 4 && !strncmp(values, "[\"", 2));
+  assert(!strncmp(values + 2, wide, strlen(wide)) && !strcmp(values + 2 + strlen(wide), "\"]"));
   free(values);
   uint64_t bad = circtio_request(sim, SLICE("run"), SLICE("[{\"poke\":[\"q\",1]}]"));
   assert(bad && circtio_result_status(bad) > 0 && circtio_release(bad));

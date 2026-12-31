@@ -30,7 +30,7 @@ labels, unsupported behavior and the boundary between recovery and printing.
 Install stable Rust and the **full shared** distribution of
 [firtool-1.162.0](https://github.com/llvm/circt/releases/tag/firtool-1.162.0).
 Set `CIRCT_ROOT` to its unpacked prefix. Run the following from this checkout
-on Linux x86-64 or Intel macOS 15 and newer.
+on Linux x86-64 or Apple Silicon with macOS 15 and newer.
 
 ~~~sh
 export PATH="$CIRCT_ROOT/bin:$PATH"
@@ -57,6 +57,7 @@ absolute UTF-8 path. Clients locate the library separately. The Ruby
 ## Use a frontend or backend
 
 * With `circt_core`, call `Context::compile` with `Input::Builder`,
+  [`Input::Typed`](crates/circt-builder/README.md#typed-construction-v2),
   `Input::Firrtl` or `Input::Mlir`. The last form accepts assembly or
   bytecode. Pass the desired top for a multi-root library. A design owns
   its data and can outlive its context.
@@ -100,8 +101,9 @@ target/session "$CIRCT_HOST_BIN" verilator ""
 ~~~
 
 The [ownership test](test/abi.c) checks stale handles and short buffers.
-The [incrementer](test/design.c) shows construction, compilation and
-queries. The [register test](test/session.c) opens a saved model after
+The [adder examples](test/design.c) exercise both construction formats,
+including a v2 adder with an inferred nine-bit output. The
+[register test](test/session.c) replays a saved 193-bit register after
 releasing the compiler. See the [ABI guide](ABI.md) for command shapes.
 
 ## Isolation and tests

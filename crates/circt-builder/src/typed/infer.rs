@@ -10,6 +10,7 @@ impl Type {
             Self::Uint { width } | Self::Sint { width } => *width,
             Self::Clock | Self::Reset | Self::AsyncReset | Self::Bool => Some(1),
             Self::Analog { width } => Some(*width),
+            Self::Const { element } | Self::Probe { element, .. } => element.width(),
             Self::Vec { length, element } => element.width()?.checked_mul(*length),
             Self::Bundle { fields } => fields
                 .iter()
@@ -134,7 +135,20 @@ impl Operation {
             }
             Self::Literal { r#type, .. } | Self::Memory { r#type, .. } => Some(r#type.clone()),
             Self::Read { memory, .. } => at(memory).cloned(),
-            Self::Instance { module, .. } => interfaces.get(module).cloned(),
+            Self::Instance { module, .. } | Self::Choice { module, .. } => {
+                interfaces.get(module).cloned()
+            }
+            Self::Contract { arg, .. } => at(arg).cloned(),
+            Self::Intrinsic { r#type, .. } => r#type.clone(),
+            Self::Probe { arg, writable } => Some(Type::Probe {
+                element: Box::new(at(arg)?.clone()),
+                writable: *writable,
+                layer: None,
+            }),
+            Self::ReadProbe { arg } => match at(arg)? {
+                Type::Probe { element, .. } => Some((**element).clone()),
+                _ => None,
+            },
             Self::Field { arg, name } => at(arg)?.field(name).cloned(),
             Self::At { arg, .. } | Self::Index { arg, .. } => at(arg)?.element().cloned(),
             Self::Node { arg, .. } => at(arg).cloned(),
@@ -202,6 +216,7 @@ fn drivers(body: &[Statement], edges: &mut Vec<(Id, Id)>) {
     for stmt in body {
         match &stmt.action {
             Action::Connect { dst, src } => edges.push((*dst, *src)),
+            Action::Layer { body, .. } => drivers(body, edges),
             Action::When {
                 then, otherwise, ..
             } => {

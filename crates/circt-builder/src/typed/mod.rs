@@ -3,11 +3,13 @@
 //! order so FIRRTL can infer widths, reset kinds and last-connect priority.
 //! There are no caller-supplied FIRRTL expressions or pass pipelines.
 mod emit;
+mod extensions;
 mod infer;
 mod types;
 
 use crate::{emit::Result, Emission, Id, Origin};
-use indexmap::IndexSet;
+pub use extensions::{Annotation, External, Layer, LayerStyle, Metadata, Parameter, Property};
+use indexmap::{IndexMap, IndexSet};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 pub use types::{Field, Type};
@@ -21,6 +23,8 @@ pub struct Circuit {
     pub format: String,
     pub top: String,
     pub modules: Vec<Module>,
+    #[serde(default)]
+    pub layers: Vec<Layer>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -29,6 +33,11 @@ pub struct Module {
     pub name: String,
     pub loc: Option<Origin>,
     pub items: Vec<Item>,
+    pub external: Option<External>,
+    #[serde(default)]
+    pub objects: Vec<Metadata>,
+    #[serde(default)]
+    pub annotations: Vec<Annotation>,
     #[serde(default)]
     pub body: Vec<Statement>,
 }
@@ -52,6 +61,33 @@ pub enum ReadUnderWrite {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Operation {
+    Choice {
+        name: String,
+        module: String,
+        option: String,
+        choices: IndexMap<String, String>,
+    },
+    Intrinsic {
+        name: String,
+        #[serde(default)]
+        args: Vec<Id>,
+        #[serde(default)]
+        parameters: IndexMap<String, Parameter>,
+        r#type: Option<Type>,
+    },
+    Probe {
+        arg: Id,
+        #[serde(default)]
+        writable: bool,
+    },
+    ReadProbe {
+        arg: Id,
+    },
+    Contract {
+        name: String,
+        arg: Id,
+        items: Vec<Item>,
+    },
     Memory {
         name: String,
         r#type: Type,
@@ -137,6 +173,41 @@ pub struct Statement {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
+    Layer {
+        name: String,
+        body: Vec<Statement>,
+    },
+    Attach {
+        args: Vec<Id>,
+    },
+    Define {
+        dst: Id,
+        src: Id,
+    },
+    Force {
+        probe: Id,
+        value: Id,
+        clock: Option<Id>,
+        enable: Option<Id>,
+    },
+    Release {
+        probe: Id,
+        clock: Option<Id>,
+        enable: Option<Id>,
+    },
+    Verify {
+        kind: Check,
+        name: String,
+        clock: Id,
+        enable: Id,
+        predicate: Option<Id>,
+        #[serde(default)]
+        message: String,
+        #[serde(default)]
+        args: Vec<Id>,
+        #[serde(default)]
+        code: u8,
+    },
     Connect {
         dst: Id,
         src: Id,
@@ -150,6 +221,32 @@ pub enum Action {
         #[serde(default)]
         otherwise: Vec<Statement>,
     },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Check {
+    Assert,
+    Assume,
+    Cover,
+    Printf,
+    Stop,
+}
+
+fn quoted(text: &str) -> Result<String> {
+    if text
+        .chars()
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+    {
+        return Err("Invalid control character in FIRRTL string".into());
+    }
+    Ok(format!(
+        "\"{}\"",
+        text.replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('\n', "\\n")
+            .replace('\t', "\\t")
+    ))
 }
 
 fn ident(name: &str) -> Result<&str> {
@@ -191,7 +288,7 @@ impl Circuit {
         if !names.contains(self.top.as_str()) {
             return Err(format!("Unknown top {}", self.top));
         }
-        let mut firrtl = format!("FIRRTL version {FIRRTL_VERSION}\ncircuit {}:\n", self.top);
+        let mut firrtl = self.preamble(&names)?;
         let mut files = IndexSet::new();
         let mut interfaces = std::collections::HashMap::new();
         for module in &mut self.modules {
