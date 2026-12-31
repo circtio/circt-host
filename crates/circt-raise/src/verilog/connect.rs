@@ -299,6 +299,85 @@ impl Module<'_> {
         Ok(())
     }
 
+    /// Preserve the names of packed signals unless a dependency returns
+    /// to the same word. A serial chain assembled from separate lanes can
+    /// look cyclic until each selection is routed to its actual source.
+    pub(super) fn route_concats(
+        &mut self,
+        registered: &HashMap<String, HashSet<String>>,
+    ) -> Result<()> {
+        let mut candidates = IndexSet::new();
+        for node in &self.graph.nodes {
+            if node.op != "part" {
+                continue;
+            }
+            let parent = &self.graph.nodes[node.arg(0)];
+            if parent.op == "signal"
+                && self
+                    .comb
+                    .get(parent.name())
+                    .is_some_and(|&value| self.graph.nodes[value].op == "cat")
+            {
+                candidates.insert(parent.name().to_owned());
+            }
+        }
+        if candidates.is_empty() {
+            return Ok(());
+        }
+
+        // Treat unregistered child outputs as dependent on every input.
+        // Share this list across pins. A large instance can have thousands.
+        let mut edges = HashMap::<String, std::rc::Rc<[String]>>::new();
+        for (_, child, _, links) in &self.instances {
+            let storage = registered
+                .get(child)
+                .ok_or("Missing child register information")?;
+            let inputs: std::rc::Rc<[String]> = links
+                .iter()
+                .filter(|(d, _, _)| d == "in")
+                .map(|(_, _, signal)| signal.clone())
+                .collect();
+            for (direction, pin, signal) in links {
+                if direction == "out" && !storage.contains(pin) {
+                    edges.insert(signal.clone(), inputs.clone());
+                }
+            }
+        }
+        let mut split = HashSet::new();
+        for name in candidates {
+            let mut seen = HashSet::new();
+            let mut work = vec![name.clone()];
+            while let Some(signal) = work.pop() {
+                if !seen.insert(signal.clone()) {
+                    continue;
+                }
+                let inputs = match edges.entry(signal) {
+                    std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                    std::collections::hash_map::Entry::Vacant(e) => {
+                        let Some(&value) = self.comb.get(e.key()) else {
+                            continue;
+                        };
+                        e.insert(
+                            self.signal_reads(vec![value], Masks::new(), false)?
+                                .into_keys()
+                                .collect(),
+                        )
+                    }
+                };
+                if inputs.contains(&name) {
+                    split.insert(name);
+                    break;
+                }
+                work.extend(inputs.iter().cloned());
+            }
+        }
+        if !split.is_empty() {
+            self.controls.projections.clear();
+            self.route_masked_bits(&split)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn route_masked_bits(&mut self, split: &HashSet<String>) -> Result<()> {
         for i in 0..self.graph.nodes.len() {
             let node = self.graph.nodes[i].clone();
@@ -317,10 +396,21 @@ impl Module<'_> {
 
     pub(super) fn project(&mut self, value: Id, offset: usize, width: usize) -> Result<Id> {
         let node = self.graph.nodes[value].clone();
-        if node.width == Width::Fixed(width) {
+        if node.width == Width::Fixed(width) && offset == 0 {
             return Ok(value);
         }
-        match node.op {
+        let key = (value, offset, width);
+        if let Some(&result) = self.controls.projections.get(&key) {
+            return Ok(result);
+        }
+        // A series of guarded writes can share both arms of many muxes.
+        // Compute each projected slice once while the process graph is stable.
+        let result = match node.op {
+            "mux" if !self.controls.split.is_empty() => {
+                let yes = self.project(node.arg(1), offset, width)?;
+                let no = self.project(node.arg(2), offset, width)?;
+                Ok(self.graph.mux(node.arg(0), yes, no))
+            }
             "&" | "^" | "|" | "~" => {
                 let mut inputs = vec![];
                 for arg in &node.args {
@@ -354,7 +444,9 @@ impl Module<'_> {
                 self.graph.cat(&items)
             }
             _ => self.graph.part(value, offset, width),
-        }
+        }?;
+        self.controls.projections.insert(key, result);
+        Ok(result)
     }
 
     pub(super) fn check_sources(&mut self, masks: &Masks) -> Result<()> {

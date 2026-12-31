@@ -165,6 +165,16 @@ impl Graph {
                 "+" => Some(x + y),
                 "-" => Some(x - y),
                 "*" => Some(x * y),
+                "/" if !y.is_zero() => Some(x / y),
+                "%" if !y.is_zero() => Some(x % y),
+                "divs" | "mods" if bits > 0 && !y.is_zero() && self.bits(right) == Ok(bits) => {
+                    // Slang has sized both operands. Interpret the bit patterns
+                    // as signed before BigInt division truncates toward zero.
+                    let sign = BigInt::one() << (bits - 1);
+                    let x = (x ^ &sign) - &sign;
+                    let y = (y ^ &sign) - &sign;
+                    Some(if op == "divs" { x / y } else { x % y })
+                }
                 "&" => Some(x & y),
                 "|" => Some(x | y),
                 "^" => Some(x ^ y),
@@ -305,5 +315,43 @@ impl Graph {
             return Ok(self.literal(v, bits));
         }
         Ok(self.add("cat", bits, items.iter().map(|v| json!(v)).collect()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn integral_division_keeps_width_and_rounds_toward_zero() {
+        let mut g = Graph::default();
+        let positive: BigInt = (BigInt::one() << 175usize) + 7;
+        let sign = BigInt::one() << 192usize;
+        for (x, y) in [(-13, 4), (13, -4), (-13, -4), (13, 4)] {
+            let a = g.literal(x, 193);
+            let b = g.literal(y, 193);
+            for (op, value) in [("divs", x / y), ("mods", x % y)] {
+                let result = g.binary(op, 193, a, b);
+                assert_eq!(g.number(result), Some(BigInt::from(value) & mask(193)));
+            }
+        }
+        let large = g.literal(&sign + &positive, 193);
+        let small = g.literal(3, 193);
+        for (op, value) in [
+            ("/", (&sign + &positive) / 3),
+            ("%", (&sign + &positive) % 3),
+        ] {
+            let result = g.binary(op, 193, large, small);
+            assert_eq!(g.number(result), Some(value));
+        }
+        let min = g.literal(sign.clone(), 193);
+        let minus_one = g.literal(-1, 193);
+        let result = g.binary("divs", 193, min, minus_one);
+        assert_eq!(g.number(result), Some(sign));
+        let zero = g.literal(0, 193);
+        for op in ["/", "%", "divs", "mods"] {
+            let result = g.binary(op, 193, large, zero);
+            assert!(g.number(result).is_none());
+        }
     }
 }

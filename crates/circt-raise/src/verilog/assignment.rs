@@ -251,7 +251,14 @@ impl Module<'_> {
         Ok(value)
     }
 
-    fn insert(&mut self, prior: Id, low: Offset, width: usize, value: Id) -> Result<Id> {
+    fn insert(
+        &mut self,
+        prior: Id,
+        low: Offset,
+        width: usize,
+        value: Id,
+        split: bool,
+    ) -> Result<Id> {
         let bits = self.graph.bits(prior)?;
         match low {
             Offset::Dynamic(idx) => {
@@ -269,12 +276,22 @@ impl Module<'_> {
                     .checked_add(width)
                     .filter(|&v| v <= bits)
                     .ok_or("Invalid bit range for packed assignment")?;
+                // Only expand a partially driven word on the second pass.
+                // Keeping the original graph for state and whole-word defaults
+                // avoids duplicating earlier writes for every lane.
+                let mut select = |offset, size| {
+                    if split {
+                        self.project(prior, offset, size)
+                    } else {
+                        self.graph.part(prior, offset, size)
+                    }
+                };
                 if end < bits {
-                    parts.push(self.graph.part(prior, end, bits - end)?)
+                    parts.push(select(end, bits - end)?)
                 }
                 parts.push(value);
                 if low > 0 {
-                    parts.push(self.graph.part(prior, 0, low)?)
+                    parts.push(select(0, low)?)
                 }
                 self.graph.cat(&parts)
             }
@@ -319,6 +336,7 @@ impl Module<'_> {
         for (name, low, width, mut fragment) in pieces {
             let bits = self.width(&name)?;
             if low == Offset::Fixed(0) && width == bits {
+                self.controls.written.insert(name.clone(), BigInt::from(-1));
                 self.controls
                     .updates
                     .assigned
@@ -330,13 +348,18 @@ impl Module<'_> {
                     if start >= bits.fixed()? {
                         return Err(expr.error("Packed assignment index out of range"));
                     }
+                    let written = mask(width) << start;
+                    *self.controls.written.entry(name.clone()).or_default() |= &written;
                     *self
                         .controls
                         .updates
                         .assigned
                         .entry(name.clone())
-                        .or_default() |= mask(width) << start;
+                        .or_default() |= written;
+                } else {
+                    self.controls.written.insert(name.clone(), BigInt::from(-1));
                 }
+                let split = self.controls.split.contains(&name);
                 let updates = &self.controls.updates;
                 let existing = if blocking {
                     &updates.reads
@@ -345,12 +368,14 @@ impl Module<'_> {
                 };
                 let old = if let Some(&id) = existing.get(&name) {
                     id
-                } else if self.controls.clock.is_some() && !self.controls.locals.contains(&name) {
+                } else if split
+                    || (self.controls.clock.is_some() && !self.controls.locals.contains(&name))
+                {
                     self.reference(&name)?
                 } else {
                     self.graph.literal(0, bits)
                 };
-                fragment = self.insert(old, low, width, fragment)?;
+                fragment = self.insert(old, low, width, fragment, split)?;
             }
             let updates = &mut self.controls.updates;
             if blocking {

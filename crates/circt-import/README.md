@@ -145,6 +145,12 @@ Keep clients and plan formats on the same compiler release. Expression IDs are
 local to one module, and SSA identities are local to one inspection.
 Keep the complete report together when saving or replaying facts.
 
+Verilog compilation keeps declared bit ports as bits across hierarchy.
+Sequential logic still converts a one-bit edge signal to a clock inside
+the module. This avoids an automatic clock-port inference error on
+wide instances such as the ao486 CPU. Use `--infer-clock-ports` in
+`tool_args` to request CIRCT's port conversion for designs that require it.
+
 ## What survives raising
 
 * [SystemVerilog](../circt-raise/src/verilog/mod.rs) uses the same
@@ -153,7 +159,13 @@ Keep the complete report together when saving or replaying facts.
   Rust compares the interfaces, instances, process locations and event
   controls with Moore, resolves parameters and reconstructs assignments,
   memory accesses, clocked state and supported latches. A mismatch fails
-  the import. Simple width parameters remain editable. An elaborated
+  the import. When Moore locates multiple processes at the same generate
+  block, the importer checks that an event or write falls inside the
+  corresponding Slang procedure. Independent combinational processes may
+  drive disjoint slices of a packed word. Each process must assign all of
+  its bits on every path. Case arms preserve first-match priority even
+  for overlapping wildcards and long generated tables.
+  Simple width parameters remain editable. An elaborated
   specialization records its effective `parameters`, `configuration` and,
   where relevant, `fixed_reason`. Generate selections, derived dimensions
   and parameter uses that cannot be generalized retain the selected

@@ -27,7 +27,9 @@ use std::{
     path::PathBuf,
 };
 
-type Configs = HashMap<String, Config>;
+// Discovery inserts a configuration after its dependencies, even when
+// several parents share the same child specialization.
+type Configs = IndexMap<String, Config>;
 type Assigns = IndexMap<String, Id>;
 type Masks = IndexMap<String, BigInt>;
 type Port = (String, String, Width, bool);
@@ -76,6 +78,11 @@ struct Process {
     locals: BTreeSet<String>,
     induction: HashSet<String>,
     partial: HashSet<String>,
+    // Updates.assigned is intersected at branches. Written is the union
+    // across all reachable paths, including conditional and dynamic writes.
+    written: Masks,
+    split: HashSet<String>,
+    projections: HashMap<(Id, usize, usize), Id>,
     forwarding: HashMap<String, Vec<[String; 3]>>,
 }
 
@@ -268,7 +275,7 @@ impl<'a> Module<'a> {
         Ok(())
     }
 
-    fn translate(mut self, configs: &Configs, notice: &str) -> Result<(Value, Value)> {
+    fn translate(mut self, configs: &Configs) -> Result<Self> {
         let body = self.body;
         for port in &self.moore.ports {
             let id = *body
@@ -349,7 +356,7 @@ impl<'a> Module<'a> {
             }
         }
         self.connect_fragments()?;
-        self.report(notice)
+        Ok(self)
     }
 
     fn report(self, notice: &str) -> Result<(Value, Value)> {
@@ -471,16 +478,30 @@ pub fn raise(input: &Input, mut design: Design, moore: &Modules) -> Result<Value
     let (configs, order) = config::build(input, &design, moore)?;
     let mut report = json!({"top":input.top,"modules":{},"metadata":{"top":input.top,"frontend":"verilog","dialect":"moore",
                         "slang":"10.0.0","semantics":"two-state","modules":{}}});
-    for name in order.iter().rev() {
-        let cfg = &configs[name];
+    let mut registered = HashMap::new();
+    let mut translated = HashMap::new();
+    for (name, cfg) in &configs {
         let body = &design.bodies[cfg.body];
         let header = design
             .headers
             .get(&body.position.0)
             .map(|s| notice(s))
             .unwrap_or_default();
-        let module = Module::new(input, name, body, cfg, &moore[name]);
-        let (plan, meta) = module.translate(&configs, &header)?;
+        let mut module = Module::new(input, name, body, cfg, &moore[name]).translate(&configs)?;
+        module.route_concats(&registered)?;
+        let storage = module
+            .sequential
+            .iter()
+            .flat_map(|seq| seq.assignments.keys().cloned())
+            .collect();
+        registered.insert(name.clone(), storage);
+        translated.insert(name.as_str(), module.report(&header)?);
+    }
+    // Preserve the public emission order independently of dependency order.
+    for name in order.iter().rev() {
+        let (plan, meta) = translated
+            .remove(name.as_str())
+            .ok_or("Missing translated module")?;
         report["metadata"]["modules"][name] = meta;
         report["modules"][name] = plan;
     }

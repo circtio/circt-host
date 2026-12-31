@@ -3,10 +3,11 @@
 use super::*;
 use crate::source::Process as MooreProcess;
 
-#[derive(Clone, Copy)]
-enum Branch {
-    Statement(Node),
-    Case(Node, Id, usize),
+struct Alternative {
+    test: Id,
+    guard: Id,
+    old: Updates,
+    taken: Updates,
 }
 
 impl Module<'_> {
@@ -17,25 +18,38 @@ impl Module<'_> {
         };
     }
 
-    fn branch(&mut self, branch: Branch) -> Result<()> {
-        match branch {
-            Branch::Statement(id) => self.statement(id),
-            Branch::Case(stmt, selector, at) => self.case(stmt, selector, at),
+    fn fork(&mut self, test: Id, yes: Node, no: Node) -> Result<()> {
+        if let Some(flag) = self.graph.number(test) {
+            return self.statement(if flag.is_zero() { no } else { yes });
         }
+        let alternative = self.enter(test, yes)?;
+        self.statement(no)?;
+        self.join(alternative)
     }
 
-    fn fork(&mut self, test: Id, yes: Branch, no: Branch) -> Result<()> {
-        if let Some(flag) = self.graph.number(test) {
-            return self.branch(if flag.is_zero() { no } else { yes });
-        }
+    fn enter(&mut self, test: Id, yes: Node) -> Result<Alternative> {
         let old = self.controls.updates.clone();
         let guard = self.controls.guard;
         self.controls.guard = self.graph.binary("&", 1, guard, test);
-        self.branch(yes)?;
+        self.statement(yes)?;
         let taken = std::mem::replace(&mut self.controls.updates, old.clone());
         let inv = self.graph.negate(test);
         self.controls.guard = self.graph.binary("&", 1, guard, inv);
-        self.branch(no)?;
+        Ok(Alternative {
+            test,
+            guard,
+            old,
+            taken,
+        })
+    }
+
+    fn join(&mut self, alternative: Alternative) -> Result<()> {
+        let Alternative {
+            test,
+            guard,
+            old,
+            taken,
+        } = alternative;
         let other = std::mem::replace(&mut self.controls.updates, old);
         self.controls.guard = guard;
         for (a, b, blocking) in [
@@ -120,42 +134,59 @@ impl Module<'_> {
         Ok(self.graph.binary("==", 1, masked, data))
     }
 
-    pub(super) fn case(&mut self, id: Node, selector: Id, at: usize) -> Result<()> {
+    fn exhaustive(&mut self, id: Node) -> Result<bool> {
+        let stmt = &self.body[id];
+        let bits = self.body[stmt.id("expr")].bits;
+        if bits >= usize::BITS as usize {
+            return Ok(false);
+        }
+        let mut values = HashSet::new();
+        for group in stmt.list("items") {
+            for label in group[0].as_array().ok_or("Invalid case labels")? {
+                let value = self.expr(index(label), None)?;
+                values.insert(self.graph.number(value));
+            }
+        }
+        Ok(!values.contains(&None) && values.len() == 1usize << bits)
+    }
+
+    fn case(&mut self, id: Node, selector: Id) -> Result<()> {
         let stmt = &self.body[id];
         let mode = stmt.text("mode");
         if !matches!(mode, "Normal" | "WildcardXOrZ" | "WildcardJustZ") {
             return Err(stmt.error(format!("Unsupported case condition {mode}")));
         }
+        // Each arm runs under the guard left by the previous mismatches.
+        // Join in reverse priority order so even a large generated ROM or
+        // overlapping wildcard table needs no stack frame per case item.
         let items = stmt.list("items");
-        let Some(item) = items.get(at) else {
-            return self.statement(stmt.id("default"));
-        };
-        if mode == "Normal" && at + 1 == items.len() && stmt.id("default") == 0 {
-            let mut values = HashSet::new();
-            for group in items {
-                for label in group[0].as_array().ok_or("Invalid case labels")? {
-                    let value = self.expr(index(label), None)?;
-                    values.insert(self.graph.number(value));
+        let mut fallback = stmt.id("default");
+        let mut alternatives = Vec::new();
+        for (at, item) in items.iter().enumerate() {
+            let arm = index(&item[1]);
+            if mode == "Normal" && at + 1 == items.len() && fallback == 0 && self.exhaustive(id)? {
+                fallback = arm;
+                break;
+            }
+            let mut matches = self.graph.literal(0, 1);
+            for label in item[0].as_array().ok_or("Invalid case labels")? {
+                let part = self.case_match(selector, index(label), mode)?;
+                matches = self.graph.binary("|", 1, matches, part);
+            }
+            if let Some(flag) = self.graph.number(matches) {
+                if !flag.is_zero() {
+                    fallback = arm;
+                    break;
                 }
-            }
-            let bits = self.body[stmt.id("expr")].bits;
-            if !values.contains(&None)
-                && bits < usize::BITS as usize
-                && values.len() == 1usize << bits
-            {
-                return self.statement(index(&item[1]));
+            } else {
+                alternatives.push(self.enter(matches, arm)?);
             }
         }
-        let mut matches = self.graph.literal(0, 1);
-        for label in item[0].as_array().ok_or("Invalid case labels")? {
-            let part = self.case_match(selector, index(label), mode)?;
-            matches = self.graph.binary("|", 1, matches, part);
+        self.statement(fallback)?;
+        for alternative in alternatives.into_iter().rev() {
+            self.join(alternative)?;
         }
-        self.fork(
-            matches,
-            Branch::Statement(index(&item[1])),
-            Branch::Case(id, selector, at + 1),
-        )
+        Ok(())
     }
 
     pub(super) fn declare_local(&mut self, symbol: Node) -> Result<()> {
@@ -188,11 +219,7 @@ impl Module<'_> {
             "ExpressionStatement" => self.assign(stmt.id("expr"))?,
             "Conditional" => {
                 let condition = self.condition(stmt)?;
-                self.fork(
-                    condition,
-                    Branch::Statement(stmt.id("yes")),
-                    Branch::Statement(stmt.id("no")),
-                )?;
+                self.fork(condition, stmt.id("yes"), stmt.id("no"))?;
             }
             "VariableDeclaration" => {
                 let sym = &body[stmt.id("symbol")];
@@ -209,7 +236,7 @@ impl Module<'_> {
             }
             "Case" => {
                 let selector = self.expr(stmt.id("expr"), None)?;
-                self.case(id, selector, 0)?;
+                self.case(id, selector)?;
             }
             "ForLoop" => {
                 for var in stmt.ids("variables") {
@@ -407,9 +434,9 @@ impl Module<'_> {
         &self,
         sym: &Fact,
         pins: &Masks,
-        updates: &Assigns,
+        values: Vec<Id>,
     ) -> Result<()> {
-        let reads = self.signal_reads(updates.values().copied().collect(), Masks::new(), true)?;
+        let reads = self.signal_reads(values, Masks::new(), true)?;
         for (name, mut bits) in reads {
             if bits < BigInt::zero() {
                 if let Some(Width::Fixed(n)) = self.widths.get(&name) {
@@ -428,14 +455,33 @@ impl Module<'_> {
         sym: &Fact,
         procs: &mut Vec<&'b MooreProcess>,
     ) -> Result<&'b MooreProcess> {
-        let pos = &sym.position;
+        let root = &self.input.root;
         let i = procs
             .iter()
-            .position(|p| {
-                p.origins.iter().any(|o| {
-                    o.line == pos.1
-                        && (o.column == 0 || o.column == pos.2)
-                        && relative(&o.file, &self.input.root) == pos.0
+            .position(|p| p.origins.iter().any(|o| sym.position.matches(o, root)))
+            .or_else(|| {
+                // Moore can use the enclosing generate location for several
+                // processes. Require an event (or a write for a block without
+                // events) inside this procedure before consuming a candidate.
+                let generated = sym.generated.as_ref()?;
+                let (start, end) = (&generated.first, &generated.last);
+                if start.0 != end.0 {
+                    return None;
+                }
+                let inside = |o: &crate::source::Origin| {
+                    (start.1, start.2) <= (o.line, o.column)
+                        && (o.line, o.column) < (end.1, end.2)
+                        && relative(&o.file, root) == start.0
+                };
+                procs.iter().position(|p| {
+                    p.origins
+                        .iter()
+                        .any(|o| generated.blocks.iter().any(|b| b.matches(o, root)))
+                        && if p.events.is_empty() {
+                            p.writes.iter().flat_map(|w| &w.origins).any(inside)
+                        } else {
+                            p.events.iter().flat_map(|e| &e.origins).any(inside)
+                        }
                 })
             })
             .ok_or_else(|| sym.error("Missing typed Moore process at this location"))?;
@@ -504,6 +550,41 @@ impl Module<'_> {
             return Err(sym.error("Asynchronous reset condition must match the sensitivity list"));
         }
         Ok((stmt, values))
+    }
+
+    fn combinational_slices(
+        &mut self,
+        id: Node,
+        name: &str,
+        value: Id,
+        pieces: &mut Vec<Id>,
+    ) -> Result<()> {
+        let bits = self
+            .controls
+            .updates
+            .assigned
+            .get(name)
+            .filter(|bits| {
+                **bits > BigInt::zero() && self.controls.written.get(name) == Some(*bits)
+            })
+            .ok_or_else(|| self.body[id].error(format!("Inferred latch on {name}")))?;
+        // Reuse continuous assignment validation and routing. A run belongs to
+        // this process only if it definitely writes each bit on every path.
+        let mut rest = bits.clone();
+        while let Some(start) = rest.trailing_zeros() {
+            let low = start as usize;
+            let width = (!(&rest >> low))
+                .trailing_zeros()
+                .ok_or("Empty assignment mask")? as usize;
+            let part = self.project(value, low, width)?;
+            self.fragments
+                .entry(name.to_owned())
+                .or_default()
+                .push((low, width, part, id));
+            pieces.push(part);
+            rest ^= mask(width) << low;
+        }
+        Ok(())
     }
 
     pub(super) fn process(&mut self, id: Node, procs: &mut Vec<&MooreProcess>) -> Result<()> {
@@ -626,6 +707,23 @@ impl Module<'_> {
             expected = Some(test);
         }
         self.statement(stmt)?;
+        if self.controls.clock.is_none() && !explicit_hold {
+            // Only after loops and branches have been evaluated is it clear
+            // which bits must be read from a different driver. Replay these
+            // processes with the other lanes visible to blocking reads.
+            let split: HashSet<_> = self
+                .controls
+                .partial
+                .iter()
+                .filter(|name| !self.controls.locals.contains(*name) && !self.complete(name))
+                .cloned()
+                .collect();
+            if !split.is_empty() {
+                self.begin();
+                self.controls.split = split;
+                self.statement(stmt)?;
+            }
+        }
         let mut updates = self.updates(sym, false)?;
         if let Some(values) = &reset_values {
             for key in values.keys() {
@@ -650,10 +748,18 @@ impl Module<'_> {
                 updates.shift_remove(&name);
             }
         }
-        for name in updates.keys() {
-            self.driver(name, id)?;
+        let mut pieces = vec![];
+        let mut whole = Assigns::new();
+        for (name, value) in updates {
             self.positions.insert(name.clone(), sym.position.value());
+            if self.controls.clock.is_none() && !explicit_hold && !self.complete(&name) {
+                self.combinational_slices(id, &name, value, &mut pieces)?;
+            } else {
+                self.driver(&name, id)?;
+                whole.insert(name, value);
+            }
         }
+        let mut updates = whole;
         if let Some(clock) = self.controls.clock.take() {
             if !updates.is_empty() {
                 if let (Some(values), Some(expected)) = (&reset_values, expected) {
@@ -680,9 +786,6 @@ impl Module<'_> {
                 .cloned()
                 .collect::<Vec<_>>()
             {
-                if !explicit_hold {
-                    return Err(sym.error(format!("Inferred latch on {name}")));
-                }
                 if self.controls.partial.contains(&name) {
                     return Err(sym.error(format!("Partial write to transparent latch {name}")));
                 }
@@ -692,7 +795,8 @@ impl Module<'_> {
                 self.latches.insert(name);
             }
             if let Some(pins) = sensitivity {
-                self.check_sensitivity(sym, &pins, &updates)?
+                pieces.extend(updates.values().copied());
+                self.check_sensitivity(sym, &pins, pieces)?
             }
             self.comb.extend(updates);
         }

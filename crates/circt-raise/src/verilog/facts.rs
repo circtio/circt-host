@@ -15,6 +15,12 @@ pub type Node = usize;
 pub struct Position(pub String, pub u32, pub u32);
 
 impl Position {
+    pub fn matches(&self, origin: &crate::source::Origin, root: &Path) -> bool {
+        origin.line == self.1
+            && (origin.column == 0 || origin.column == self.2)
+            && relative(&origin.file, root) == self.0
+    }
+
     pub fn value(&self) -> Value {
         json!({"source":self.0,"line":self.1,"column":self.2})
     }
@@ -27,6 +33,8 @@ impl Position {
 #[serde(default)]
 pub struct Fact {
     pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub generated: Option<Box<GeneratedProcedure>>,
     pub position: Position,
     pub children: Vec<Node>,
     pub bits: usize,
@@ -34,11 +42,26 @@ pub struct Fact {
     pub fields: Value,
 }
 
+#[derive(Debug, Deserialize, Serialize)]
+pub struct GeneratedProcedure {
+    pub blocks: Vec<Position>,
+    pub first: Position,
+    pub last: Position,
+}
+
 pub fn index(value: &Value) -> Node {
     value.as_u64().unwrap_or(0) as usize
 }
 
 impl Fact {
+    fn positions(&mut self) -> impl Iterator<Item = &mut Position> {
+        std::iter::once(&mut self.position).chain(
+            self.generated
+                .iter_mut()
+                .flat_map(|g| g.blocks.iter_mut().chain([&mut g.first, &mut g.last])),
+        )
+    }
+
     pub fn kind(&self) -> &str {
         &self.kind
     }
@@ -310,7 +333,7 @@ impl Design {
                 .nodes
                 .iter_mut()
                 .skip(1)
-                .map(|n| &mut n.position)
+                .flat_map(Fact::positions)
                 .chain([&mut body.position])
             {
                 if let Some(path) = paths.get(&pos.0) {

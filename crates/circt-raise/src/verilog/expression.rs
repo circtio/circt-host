@@ -249,6 +249,9 @@ impl Module<'_> {
                 .binary(">>", self.graph.width(value), value, offset);
             0
         };
+        if !self.controls.split.is_empty() && self.graph.nodes[value].op == "cat" {
+            return self.project(value, low, expr.bits);
+        }
         self.graph.part(value, low, expr.bits)
     }
 

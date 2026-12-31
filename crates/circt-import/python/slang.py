@@ -102,21 +102,30 @@ class Body:
                             if isinstance(expr, sv.ExpressionSyntax):
                                 expr.visit(token)
 
-    def members(self, scope):
+    def members(self, scope, blocks=()):
+        if isinstance(scope, sv.GenerateBlockSymbol):
+            blocks = (*blocks, self.position(scope.location))
         for sym in scope:
             if isinstance(sym, (sv.GenerateBlockSymbol, sv.GenerateBlockArraySymbol)):
                 self.generate_control(sym)
             if isinstance(sym, sv.GenerateBlockArraySymbol):
                 for block in sym.entries:
                     if not block.isUninstantiated:
-                        yield from self.members(block)
+                        yield from self.members(block, blocks)
             elif isinstance(sym, sv.GenerateBlockSymbol):
                 if not sym.isUninstantiated:
-                    yield from self.members(sym)
+                    yield from self.members(sym, blocks)
             elif isinstance(sym, sv.InstanceArraySymbol):
-                yield from self.members(sym.elements)
+                yield from self.members(sym.elements, blocks)
             else:
-                yield self.node(sym)
+                index = self.node(sym)
+                if blocks and isinstance(sym, sv.ProceduralBlockSymbol) and sym.syntax:
+                    span = sym.syntax.sourceRange
+                    self.nodes[index]["generated"] = {
+                        "blocks": blocks, "first": self.position(span.start),
+                        "last": self.position(span.end),
+                    }
+                yield index
 
     def dimensions(self, node, facts):
         decl = node.declaredType
