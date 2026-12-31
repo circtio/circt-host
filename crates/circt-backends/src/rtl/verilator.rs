@@ -52,13 +52,20 @@ pub(super) fn identity(tools: &mut Map<String, Value>) -> Result<()> {
 
 pub(super) fn build(design: &Design, work: &Path, output: &Path, projected: &[u8]) -> Result<()> {
     installation()?;
-    let sv = super::commands::verilog(projected, &[])?;
+    let mut top = "CirctioSimTop".to_string();
+    while design.hierarchy().contains(&top) {
+        top.push('X');
+    }
+    let renamed =
+        design
+            .tools()
+            .host("verilator-ports", &[design.top(), top.as_str()], projected)?;
+    let sv = super::commands::verilog(&renamed, &[])?;
     write(&work.join("model.sv"), sv)?;
     let mut reads = String::new();
     let mut writes = String::new();
     for (i, port) in design.interface().iter().enumerate() {
-        // Verilator escapes repeated underscores in public member names.
-        let field = port.name.replace("__", "___05F");
+        let field = format!("circtioP{i}");
         if port.width > 64 {
             writeln!(
                 reads,
@@ -115,7 +122,7 @@ struct Model {{
         "--exe",
         "--build",
         "--top-module",
-        design.top(),
+        &top,
         "--prefix",
         "VRhdl",
         "--Mdir",

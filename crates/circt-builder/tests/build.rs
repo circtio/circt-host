@@ -247,3 +247,19 @@ fn shared_expression_validation_checks_all_roots_even_when_not_emitting() {
     module.expr(Expr::Resize(8, 0));
     module.validate_expressions().unwrap();
 }
+
+#[test]
+fn concatenate_many_operands_in_the_firrtl_5_subset() {
+    let mut module = Module::new("Join");
+    let mut parts = Vec::new();
+    for pin in ["a", "b", "c", "d", "e"] {
+        module.port(pin, Direction::In, 3);
+        parts.push(module.expr(Expr::Signal(3, pin.into())));
+    }
+    module.port("q", Direction::Out, 15);
+    let join = module.expr(Expr::Concat(15, parts));
+    module.connect("q", join);
+    let text = Circuit::new("Join", vec![module]).emit().unwrap().firrtl;
+    assert!(text.starts_with("FIRRTL version 5.1.0"));
+    assert!(text.contains("cat(cat(a, b), cat(c, cat(d, e)))"), "{text}");
+}

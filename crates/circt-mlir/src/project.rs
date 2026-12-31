@@ -22,6 +22,56 @@ impl Module<'_> {
         Ok(out)
     }
 
+    /// Give the simulator's private top and ports stable, legal names.
+    /// A keyword in the source language can otherwise be escaped differently
+    /// by CIRCT and Verilator. Preserve the public design and its pin names.
+    pub fn verilator_ports(self, args: &[String]) -> Result<Vec<u8>> {
+        use crate::{string, sys::*};
+        use std::mem::MaybeUninit;
+
+        let [top, wrapper] = args else {
+            return Err("Expected the selected top and a private symbol".into());
+        };
+        let root = definitions(self.op())
+            .find(|op| op.name("sym_name").as_ref() == Ok(top))
+            .ok_or_else(|| format!("Missing Verilator top {top}"))?;
+        let ty = root.module_type()?;
+        let rw = Rewriter::new(root, "Verilator top");
+        // SAFETY: The verified HW module and its type live in this context.
+        // The port getter initializes each entry. The type constructor
+        // copies the array. The public ABI orders inputs before outputs,
+        // even if the MLIR declaration interleaves them.
+        unsafe {
+            let count = hwModuleTypeGetNumInputs(ty);
+            let n = count + hwModuleTypeGetNumOutputs(ty);
+            let (mut input, mut output) = (0, count);
+            let mut ports = Vec::new();
+            for i in 0..n {
+                let mut info = MaybeUninit::uninit();
+                hwModuleTypeGetPort(ty, i, info.as_mut_ptr());
+                let mut port = info.assume_init();
+                let next = match port.dir {
+                    d if d == Input => &mut input,
+                    d if d == Output => &mut output,
+                    _ => return Err(rw.error("Expected a unidirectional port")),
+                };
+                port.name = rw.string(&format!("circtioP{next}"));
+                *next += 1;
+                ports.push(port);
+            }
+            if mlirSymbolTableReplaceAllSymbolUses(string(top), string(wrapper), self.root()).value
+                == 0
+            {
+                return Err(rw.error("Failed to rename the simulation root"));
+            }
+            root.set_attr("sym_name", rw.string(wrapper));
+            let interface = hwModuleTypeGet(rw.ctx, n, ports.as_ptr());
+            root.set_attr("module_type", mlirTypeAttrGet(interface));
+        }
+        self.verify("Invalid Verilator interface")?;
+        Ok(self.assembly())
+    }
+
     /// Each request owns its input. Keep only the requested HW modules and
     /// verify all symbol references before writing the response.
     pub fn project(self, names: &[String], synth: bool) -> Result<Vec<u8>> {

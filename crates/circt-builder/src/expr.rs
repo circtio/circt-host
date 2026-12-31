@@ -8,6 +8,21 @@ use std::fmt::Write;
 
 const INLINE_BYTES: usize = 512;
 
+// FIRRTL 5.1 supports only two operands per cat. A balanced tree keeps
+// large address decoders shallow and appends each input string just once.
+fn append_concat(out: &mut String, items: &[String]) {
+    if items.len() == 1 {
+        out.push_str(&items[0]);
+        return;
+    }
+    let (high, low) = items.split_at(items.len() / 2);
+    out.push_str("cat(");
+    append_concat(out, high);
+    out.push_str(", ");
+    append_concat(out, low);
+    out.push(')');
+}
+
 pub fn literal(value: &str, width: Width) -> Result<String> {
     if !valid_width(width) {
         return Err(format!("Invalid FIRRTL literal width {width}"));
@@ -255,7 +270,9 @@ impl Emitter<'_> {
                         .ok_or("FIRRTL concatenation too wide")?;
                     items.push(self.value(part)?);
                 }
-                resize(format!("cat({})", items.join(", ")), total, w)
+                let mut expression = String::new();
+                append_concat(&mut expression, &items);
+                resize(expression, total, w)
             }
             Case(w, sel, arms, default) => {
                 let mut text = if let Some(id) = default {

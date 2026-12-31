@@ -635,6 +635,13 @@ unsafe extern "C" {
     pub fn mlirIdentifierStr(ident: MlirIdentifier) -> MlirStringRef;
 }
 unsafe extern "C" {
+    pub fn mlirSymbolTableReplaceAllSymbolUses(
+        oldSymbol: MlirStringRef,
+        newSymbol: MlirStringRef,
+        from: MlirOperation,
+    ) -> MlirLogicalResult;
+}
+unsafe extern "C" {
     pub fn mlirGetDialectHandle__arc__() -> MlirDialectHandle;
 }
 unsafe extern "C" {
@@ -770,6 +777,13 @@ unsafe extern "C" {
 }
 unsafe extern "C" {
     pub fn hwArrayTypeGetSize(arg1: MlirType) -> isize;
+}
+unsafe extern "C" {
+    pub fn hwModuleTypeGet(
+        ctx: MlirContext,
+        numPorts: isize,
+        ports: *const HWModulePort,
+    ) -> MlirType;
 }
 unsafe extern "C" {
     pub fn hwModuleTypeGetNumInputs(type_: MlirType) -> isize;
@@ -955,6 +969,9 @@ unsafe extern "C" {
 }
 unsafe extern "C" {
     pub fn mlirAttributeIsAType(attr: MlirAttribute) -> bool;
+}
+unsafe extern "C" {
+    pub fn mlirTypeAttrGet(type_: MlirType) -> MlirAttribute;
 }
 unsafe extern "C" {
     pub fn mlirTypeAttrGetValue(attr: MlirAttribute) -> MlirType;

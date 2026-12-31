@@ -26,6 +26,7 @@ hwArrayTypeGetElementType
 hwArrayTypeGetSize
 hwAttrIsAParamDeclAttr
 hwGetBitWidth
+hwModuleTypeGet
 hwModuleTypeGetInputName
 hwModuleTypeGetInputType
 hwModuleTypeGetNumInputs
@@ -199,6 +200,8 @@ mlirRegionGetFirstBlock
 mlirRegionTakeBody
 mlirStringAttrGet
 mlirStringAttrGetValue
+mlirSymbolTableReplaceAllSymbolUses
+mlirTypeAttrGet
 mlirTypeAttrGetValue
 mlirTypeGetDialect
 mlirTypeIsAInteger

@@ -133,6 +133,16 @@ require(b'fields-$file.rb', quoted)
 run(quoted, tools / 'circt-opt', '--mlir-disable-threading')
 expect(projected(command(generic, 'lower-firrtl')), projected(direct), 'escaped fields and source names')
 
+# Both keywords and repeated underscores can change in the downstream
+# Verilog and C++ printers. The ABI indexes inputs before outputs even
+# when the original declaration interleaves them.
+keywords = b"""hw.module @use(in %use : i3, out class : i3, in %i__a : i3) {
+  hw.output %i__a : i3
+}"""
+mapped = run(keywords, workers / 'circt-host', 'verilator-ports', 'use', 'CirctioSimTop')
+assert b'@CirctioSimTop(in %circtioP0 : i3, out circtioP2 : i3, in %circtioP1 : i3)' in mapped
+assert b'hw.output %circtioP1 : i3' in mapped
+
 hw = b"""hw.module @A(in %d : i8, out q : i8) {
   hw.output %d : i8
 }"""

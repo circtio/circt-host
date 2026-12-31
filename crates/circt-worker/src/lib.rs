@@ -87,6 +87,7 @@ pub fn read(args: &[String], input: Vec<u8>) -> Result<Vec<u8>> {
         "hw-summary" => module.hw_summary(),
         "stub-modules" => module.stub_modules(&args[1..]),
         "tap-ports" => module.tap_ports(&args[1..]),
+        "verilator-ports" => module.verilator_ports(&args[1..]),
         "firrtl-attributes" => module.firrtl_attributes(),
         "inspect-source" => module.inspect_source(false),
         "inspect-source-modules" => module.inspect_source(true),
