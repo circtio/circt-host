@@ -8,6 +8,14 @@
 int main(int argc, char **argv) {
   assert(argc == 2);
   assert(circtio_abi_version() == 1);
+  /* A generator can inspect widths before creating a compiler context. */
+  assert(circtio_infix_width((const uint8_t *)"+", 1, 8, 8) == 9);
+  assert(circtio_infix_width((const uint8_t *)"*", 1, 8, 3) == 11);
+  assert(circtio_infix_width((const uint8_t *)"slt", 3, 12, 2) == 1);
+  assert(circtio_infix_width((const uint8_t *)"+", 1, 0, 8) == 0);
+  assert(circtio_infix_width((const uint8_t *)"+", 1, 0xffffff, 8) == 0);
+  assert(circtio_infix_width((const uint8_t *)"?", 1, 1, 1) == 0);
+  assert(circtio_infix_width(NULL, 1, 8, 8) == 0);
   uint64_t c = circtio_context_create((const uint8_t *)argv[1], strlen(argv[1]));
   assert(c != 0);
   const char *caps = "capabilities";

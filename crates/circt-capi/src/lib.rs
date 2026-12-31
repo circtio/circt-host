@@ -77,6 +77,24 @@ pub extern "C" fn circtio_abi_version() -> u32 {
     CIRCTIO_ABI
 }
 
+/// Infer the result width of an infix operator in a frontend generator.
+/// Returns zero on invalid widths, overflow or an unsupported operator.
+/// This call requires neither a context nor an installed CIRCT toolchain.
+/// # Safety
+/// The operator bytes must remain readable and immutable until this call returns.
+#[no_mangle]
+pub unsafe extern "C" fn circtio_infix_width(
+    op: *const u8,
+    len: usize,
+    left: u32,
+    right: u32,
+) -> u32 {
+    let Some(name) = (unsafe { input(op, len) }).and_then(|s| std::str::from_utf8(s).ok()) else {
+        return 0;
+    };
+    circt_core::builder::infix_width(name, left, right).unwrap_or(0)
+}
+
 /// Create a compiler context given an absolute UTF-8 directory containing
 /// the worker executables. Invalid arguments return 0.
 /// # Safety

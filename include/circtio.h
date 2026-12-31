@@ -26,6 +26,15 @@ extern "C" {
 uint32_t circtio_abi_version(void);
 
 /*
+ Infer the result width of an infix operator in a frontend generator.
+ Returns zero on invalid widths, overflow or an unsupported operator.
+ This call requires neither a context nor an installed CIRCT toolchain.
+ # Safety
+ The operator bytes must remain readable and immutable until this call returns.
+ */
+uint32_t circtio_infix_width(const uint8_t *op, size_t len, uint32_t left, uint32_t right);
+
+/*
  Create a compiler context given an absolute UTF-8 directory containing
  the worker executables. Invalid arguments return 0.
  # Safety

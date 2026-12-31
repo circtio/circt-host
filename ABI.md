@@ -27,6 +27,12 @@ null pointer.
 `circtio_compile` takes one of three formats. `CIRCTIO_MLIR` accepts
 HW dialect assembly or bytecode. `CIRCTIO_FIRRTL` accepts the original
 FIRRTL text. `CIRCTIO_BUILDER` accepts a [complete typed batch](https://github.com/circtio/circt-contracts/blob/main/schemas/construction.schema.json).
+During elaboration, a frontend can call `circtio_infix_width` before
+creating a context to infer the width for an `infix` expression. For example,
+`circtio_infix_width((const uint8_t *)"+", 1, 8, 8)` returns 9. Zero signals an
+invalid operation, invalid input width or overflow. The builder checks the
+result again when it receives the completed batch.
+
 The request protocol is versioned independently from the C calling convention.
 Check that `capabilities` returns `"protocol":1` and the required features
 before sending structured requests. A distributor can run each worker with
