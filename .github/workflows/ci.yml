@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, codex/native-core]
   pull_request:
   workflow_dispatch:
 
@@ -85,3 +85,32 @@ jobs:
             sudo apt-get install --no-install-recommends -y libclang1-18
           fi
           crates/circt-sys/regenerate.sh --check
+
+  macos-workers:
+    # This release distributes the full macOS compiler only for x86_64.
+    # The tools have a minimum deployment target of macOS 15.0.
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '15.0'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and exercise the three isolated workers on macOS
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/circt.tar.gz"
+          export CIRCT_ROOT="$RUNNER_TEMP/circt"
+          curl --fail --location --silent --show-error --retry 3 \
+            https://github.com/llvm/circt/releases/download/firtool-1.143.0/circt-full-shared-macos-x64.tar.gz \
+            --output "$archive"
+          echo "05c035e4738f838dcc8a12b2ee0b4deba403143610590888dc04786c410e1a72  $archive" | shasum -a 256 -c -
+          mkdir -p "$CIRCT_ROOT"
+          tar -xzf "$archive" --strip-components=1 -C "$CIRCT_ROOT"
+          export PATH="$CIRCT_ROOT/bin:$PATH"
+          export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target"
+          cargo build --locked -p circt-worker
+          # Exercise @loader_path, including when SIP strips DYLD_LIBRARY_PATH.
+          bin="$CIRCT_ROOT/bin"
+          cp "$CARGO_TARGET_DIR/debug"/{circt-host,circt-host-import,circt-worker} "$bin"
+          python3 test/smoke.py "$bin/circt-opt" "$bin/circt-host" "$bin/circt-host-import"
+          python3 test/worker.py "$bin/circt-opt" "$bin"
