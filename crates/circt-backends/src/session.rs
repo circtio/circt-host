@@ -177,7 +177,14 @@ impl Runtime {
         let destroy = symbol!(b"sim_destroy", Destroy);
         let free = symbol!(b"sim_free_error", Free);
         let signal = symbol!(b"sim_signal", Signal);
-        let words = if rust {
+        // Older standalone models only exported the scalar API. All new
+        // models with a wide port must provide both word operations.
+        let wide = model.manifest["ports"].as_array().is_some_and(|ports| {
+            ports
+                .iter()
+                .any(|p| p["width"].as_u64().is_some_and(|w| w > 64))
+        });
+        let words = if rust || wide {
             Some(Words {
                 poke: symbol!(b"sim_poke_word_by_name", PokeWord),
                 peek: symbol!(b"sim_peek_word_by_name", PeekWord),
@@ -228,8 +235,8 @@ impl Runtime {
         let key = key.as_ptr();
         let mut out = 0;
         let ctx = self.context.as_ptr();
-        // SAFETY: the context and CString stay live for every call. Hardware
-        // models expose scalar ports only. Rust's width operation also covers
+        // SAFETY: the context and CString stay live for every call. The
+        // width operation on Rust backends also covers
         // internal probes, which do not occur in the public port manifest.
         if unsafe { (self.signal)(ctx, 0, key, 0, 0, &mut out) } != 1 || out == 0 {
             return Err(format!("Unknown signal {name}"));

@@ -5,7 +5,7 @@ find_program(CARGO cargo REQUIRED)
 
 # Keep the existing build/install entry points. Cargo is the single owner
 # of the link set and checks the pinned shared distribution before linking.
-set(CIRCT_ROOT "$ENV{CIRCT_ROOT}" CACHE PATH "Path to the unpacked firtool-1.143.0 distribution")
+set(CIRCT_ROOT "$ENV{CIRCT_ROOT}" CACHE PATH "Path to the unpacked firtool-1.162.0 distribution")
 if(NOT CIRCT_ROOT)
   find_program(CIRCT_OPT NAMES circt-opt REQUIRED)
   file(REAL_PATH "${CIRCT_OPT}" CIRCT_OPT)

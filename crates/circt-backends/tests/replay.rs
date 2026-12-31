@@ -1,6 +1,5 @@
-//! Baselines captured with the Ruby compiler and firtool-1.143.0 before
-//! removing its lowering, map and plan writers. Keep printed MLIR and source
-//! maps readable. Compare exact binary results without vendoring a model.
+//! Replay the original Ruby compiler's FIRRTL inputs with the pinned toolchain.
+//! Check printed MLIR, source maps and binary fingerprints independently.
 use circt_backends::{Design, Toolchain};
 use sha2::{Digest, Sha256};
 use std::path::Path;

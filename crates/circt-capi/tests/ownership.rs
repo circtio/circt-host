@@ -81,6 +81,6 @@ fn errors_are_owned_diagnostics_and_do_not_poison_the_context() {
     let next = request(ctx, "version", b"");
     assert_ne!(bad, next);
     assert_eq!(circtio_release(bad), 0);
-    assert_eq!(result(next), b"firtool-1.143.0");
+    assert_eq!(result(next), b"firtool-1.162.0");
     assert_eq!(circtio_release(ctx), 1);
 }

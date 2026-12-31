@@ -145,10 +145,15 @@ pub unsafe extern "C" fn circtio_compile(
         let source = match format {
             CIRCTIO_MLIR => Input::Mlir(data),
             CIRCTIO_FIRRTL => Input::Firrtl(std::str::from_utf8(data).map_err(|e| e.to_string())?),
-            CIRCTIO_BUILDER => Input::Builder(
-                serde_json::from_slice(data)
-                    .map_err(|e| format!("Invalid hardware construction: {e}"))?,
-            ),
+            CIRCTIO_BUILDER => {
+                let invalid = |e| format!("Invalid hardware construction: {e}");
+                let graph: serde_json::Value = serde_json::from_slice(data).map_err(invalid)?;
+                if graph.get("format").is_some() {
+                    Input::Typed(serde_json::from_value(graph).map_err(invalid)?)
+                } else {
+                    Input::Builder(serde_json::from_value(graph).map_err(invalid)?)
+                }
+            }
             _ => return Err("Unknown compiler input format".to_owned()),
         };
         context.compile(

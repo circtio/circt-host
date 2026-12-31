@@ -725,7 +725,6 @@ unsafe extern "C" {
 }
 pub const Input: HWModulePortDirection = 0;
 pub const Output: HWModulePortDirection = 1;
-pub const InOut: HWModulePortDirection = 2;
 pub type HWModulePortDirection = ::std::os::raw::c_uint;
 #[repr(C)]
 #[derive(Copy, Clone, Hash, PartialEq, Eq)]
@@ -805,6 +804,9 @@ unsafe extern "C" {
 }
 unsafe extern "C" {
     pub fn llhdTimeTypeGet(ctx: MlirContext) -> MlirType;
+}
+unsafe extern "C" {
+    pub fn llhdRefTypeGetNestedType(arg1: MlirType) -> MlirType;
 }
 unsafe extern "C" {
     pub fn llhdAttrIsATimeAttr(arg1: MlirAttribute) -> bool;

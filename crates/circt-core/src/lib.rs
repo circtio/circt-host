@@ -88,7 +88,7 @@ impl Context {
             name if name.starts_with("raise.") => raise::request(name, value)?,
             name if name.starts_with("rtl.") => rtl::request(&self.tools, name, value)?,
             "capabilities" => {
-                json!({"protocol":1,"release":RELEASE,"verification":true,"builder":true,"import":cfg!(feature="import")})
+                json!({"protocol":1,"release":RELEASE,"verification":true,"builder":true,"typed":builder::typed::FORMAT,"import":cfg!(feature="import")})
             }
             _ => return Err(format!("Unsupported compiler operation {op}")),
         };

@@ -104,6 +104,9 @@ fn mark(sig: Op<'_>) -> Result<()> {
         return Ok(());
     }
     sig.set_loc(unsafe { mlirLocationNameGetChildLoc(origin) });
+    if sig.operand_count() == 0 {
+        return Err(format!("Missing Verilog initializer at {}", sig.location()));
+    }
     let constant = sig
         .operand(0)
         .op("hw.constant")

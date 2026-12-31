@@ -9,6 +9,7 @@ mod model;
 mod packed;
 mod specialize;
 mod state;
+pub mod typed;
 mod wrapper;
 
 use emit::{Annotation, Emitter, Interface, Metadata};
@@ -190,6 +191,11 @@ struct Header {
 /// Accept one language-neutral construction batch at the public C boundary.
 /// Most designs fit in a single request and return a complete circuit.
 pub fn build(payload: Value) -> Result<Value, String> {
+    if payload.get("format").is_some() {
+        let circuit: typed::Circuit = serde_json::from_value(payload)
+            .map_err(|e| format!("Invalid typed construction: {e}"))?;
+        return serde_json::to_value(circuit.emit()?).map_err(|e| e.to_string());
+    }
     let request: Batch = serde_json::from_value(payload)
         .map_err(|e| format!("Invalid hardware construction: {e}"))?;
     if let Some(header) = request.header {

@@ -20,27 +20,6 @@ struct ObjectCompiler {
 
 impl ObjectCompiler {
     fn native(arc: &Path) -> Result<Self> {
-        Self::for_target(arc, std::env::consts::OS, std::env::consts::ARCH)
-    }
-
-    fn for_target(arc: &Path, os: &str, arch: &str) -> Result<Self> {
-        // The macOS release's llc only contains the X86 backend. Arcilator
-        // can run via Rosetta, but the client loads an arm64 shared object.
-        if (os, arch) == ("macos", "aarch64") {
-            return Ok(Self {
-                name: "clang",
-                program: "/usr/bin/clang".into(),
-                flags: &[
-                    "-target",
-                    "arm64-apple-macosx15.0",
-                    "-Wno-override-module",
-                    "-c",
-                    "-fPIC",
-                    "-O2",
-                ],
-            });
-        }
-
         // Prefer LLVM from the same release as the IR producer.
         let sibling = fs::canonicalize(arc)
             .map_err(|e| e.to_string())?
@@ -151,19 +130,26 @@ fn async_reset(design: &Design) -> Result<Option<String>> {
         Err(invalid())
     };
     let mut domain = None;
+    let mut other_clocks = Vec::new();
     for process in &model.processes {
         let clock = input(process.clock.as_deref())?;
+        if process.reset_kind != ResetKind::Async {
+            other_clocks.push(clock);
+            continue;
+        }
         let reset = input(process.reset.as_deref())?;
         let next = (clock, reset, u8::from(!process.reset_active_low));
-        if process.reset_kind != ResetKind::Async
-            || clock == reset
-            || domain.is_some_and(|prior| prior != next)
-        {
+        if clock == reset || domain.is_some_and(|prior| prior != next) {
             return Err(invalid());
         }
         domain = Some(next);
     }
     let (clk, rst, active) = domain.ok_or_else(invalid)?;
+    // Pulsing an async clock cannot create an edge on any other direct
+    // top-level clock. A shared domain or a derived clock is unsafe.
+    if other_clocks.contains(&clk) {
+        return Err(invalid());
+    }
     let top = design.top();
     Ok(Some(format!(
         r#"if (read({rst}) == {active}) {{
@@ -222,6 +208,21 @@ fn model(design: &Design, layout: Layout, reset: &str) -> Result<String> {
         if offset.checked_add(len).is_none_or(|end| end > size) {
             return Err(unsupported("ARC state offset out of bounds"));
         }
+        if port.width > 64 {
+            writeln!(
+                reads,
+                "      case {i}: return read_word(bytes + {offset}, i, word);"
+            )
+            .unwrap();
+            if input {
+                writeln!(
+                    writes,
+                    "      case {i}: write_word(bytes + {offset}, i, word, value); return;"
+                )
+                .unwrap();
+            }
+            continue;
+        }
         let mask = mask(port);
         writeln!(reads, "      case {i}: std::memcpy(&value, bytes + {offset}, {len}); return value & {mask}ULL;").unwrap();
         if input {
@@ -239,13 +240,13 @@ struct Model {{
     {reset}
     {top}_eval(bytes);
   }}
-  uint64_t read(unsigned i) {{
+  uint64_t read(unsigned i, unsigned word = 0) {{
     uint64_t value = 0;
     switch (i) {{
 {reads}      default: return 0;
     }}
   }}
-  void write(unsigned i, uint64_t value) {{
+  void write(unsigned i, uint64_t value, unsigned word = 0) {{
     switch (i) {{
 {writes}      default: return;
     }}
@@ -309,38 +310,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn apple_silicon_compiles_ir_with_the_native_xcode_driver() {
-        let compiler = ObjectCompiler::for_target(Path::new("unused"), "macos", "aarch64").unwrap();
-        assert_eq!(compiler.name, "clang");
-        assert_eq!(compiler.program, Path::new("/usr/bin/clang"));
-        assert_eq!(
-            compiler.flags,
-            [
-                "-target",
-                "arm64-apple-macosx15.0",
-                "-Wno-override-module",
-                "-c",
-                "-fPIC",
-                "-O2",
-            ]
-        );
-    }
-
-    #[test]
-    fn linux_and_intel_macos_prefer_the_pinned_llc() {
+    fn use_the_sibling_llc_on_all_native_platforms() {
         let dir = tempfile::tempdir().unwrap();
         let arc = dir.path().join("arcilator");
         let llc = dir.path().join("llc");
         fs::write(&arc, "").unwrap();
         fs::write(&llc, "").unwrap();
-        for os in ["linux", "macos"] {
-            let compiler = ObjectCompiler::for_target(&arc, os, "x86_64").unwrap();
-            assert_eq!(compiler.name, "llc");
-            assert_eq!(compiler.program, llc.canonicalize().unwrap());
-            assert_eq!(
-                compiler.flags,
-                ["-filetype=obj", "-O2", "-relocation-model=pic"]
-            );
-        }
+        let compiler = ObjectCompiler::native(&arc).unwrap();
+        assert_eq!(compiler.name, "llc");
+        assert_eq!(compiler.program, llc.canonicalize().unwrap());
+        assert_eq!(
+            compiler.flags,
+            ["-filetype=obj", "-O2", "-relocation-model=pic"]
+        );
     }
 }

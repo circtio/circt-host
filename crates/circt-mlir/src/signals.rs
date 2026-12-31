@@ -153,7 +153,11 @@ fn resolve<'a>(
     for op in drives {
         op.erase()?;
     }
-    let ty = sig.operand(0).ty();
+    // The initializer is optional. The reference always carries the element type.
+    if probes.is_empty() && drivers.is_empty() {
+        return sig.erase();
+    }
+    let ty = unsafe { llhdRefTypeGetNestedType(sig.result().ty()) };
     if drivers.len() > 1 && unsafe { hwTypeIsAArrayType(ty) } {
         memory::fuse(rw, ty, &probes, drivers)?;
     } else {
@@ -175,7 +179,8 @@ fn scalar<'a>(
     wired: bool,
 ) -> Result<Value<'a>> {
     match drivers {
-        [] => return Ok(rw.anchor.operand(0)),
+        [] if rw.anchor.operand_count() == 1 => return Ok(rw.anchor.operand(0)),
+        [] => return Err(rw.error("undriven LLHD signal without an initializer")),
         [single] => return Ok(*single),
         _ if wired => return rw.value("comb.or", ty, drivers, &[]),
         [a, b] => {

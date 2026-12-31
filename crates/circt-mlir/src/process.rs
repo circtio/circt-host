@@ -356,7 +356,7 @@ fn initializer(rw: Rewriter<'_>, halt: Op<'_>, drives: &[Op<'_>]) -> Result<()> 
             if let Some(probe) = value.op("llhd.prb") {
                 let sig = probe.operand(0);
                 if let Some(sig) = sig.op("llhd.sig").filter(|_| targets.contains(&sig)) {
-                    if sig.operand(0).is("hw.constant") {
+                    if sig.operand_count() == 1 && sig.operand(0).is("hw.constant") {
                         op.set_operand(i, sig.operand(0));
                         continue;
                     }

@@ -36,7 +36,7 @@ int sim_signal(Model *model, unsigned op, const char *name, unsigned idx,
                uint64_t value, uint64_t *out) {
   if (!model || !out)
     return 0;
-  if (op < 4)
+  if (op < 4 || op == 6)
     idx = port_index(name);
   *out = 0;
   if (op == 0) {
@@ -44,6 +44,13 @@ int sim_signal(Model *model, unsigned op, const char *name, unsigned idx,
     return 1;
   }
   if (idx >= port_count)
+    return 0;
+  if (op == 6) {
+    *out = port_widths[idx];
+    return 1;
+  }
+  // Require explicit word access for ports wider than a scalar ABI call.
+  if (op != 1 && port_widths[idx] > 64)
     return 0;
   switch (op) {
   case 1: *out = idx; return 1;
@@ -57,6 +64,28 @@ int sim_signal(Model *model, unsigned op, const char *name, unsigned idx,
     return 1;
   default: return 0;
   }
+}
+
+int sim_peek_word_by_idx(Model *model, unsigned idx, unsigned word, uint64_t *out) {
+  if (!model || !out || idx >= port_count || word >= (port_widths[idx] + 63) / 64)
+    return 0;
+  *out = model->read(idx, word);
+  return 1;
+}
+
+int sim_poke_word_by_idx(Model *model, unsigned idx, unsigned word, uint64_t value) {
+  if (!model || idx >= input_count || word >= (port_widths[idx] + 63) / 64)
+    return 0;
+  model->write(idx, value, word);
+  return 1;
+}
+
+int sim_peek_word_by_name(Model *model, const char *name, unsigned word, uint64_t *out) {
+  return sim_peek_word_by_idx(model, port_index(name), word, out);
+}
+
+int sim_poke_word_by_name(Model *model, const char *name, unsigned word, uint64_t value) {
+  return sim_poke_word_by_idx(model, port_index(name), word, value);
 }
 
 int sim_exec(Model *model, unsigned op, uint64_t, uint64_t, uint64_t *out, char **) {

@@ -21,9 +21,9 @@ jobs:
           archive="$RUNNER_TEMP/circt.tar.gz"
           prefix="$RUNNER_TEMP/circt"
           curl --fail --location --silent --show-error --retry 3 \
-            https://github.com/llvm/circt/releases/download/firtool-1.143.0/circt-full-shared-linux-x64.tar.gz \
+            https://github.com/llvm/circt/releases/download/firtool-1.162.0/circt-full-shared-linux-x64.tar.gz \
             --output "$archive"
-          echo "09b4ad49823b8034c8d5906f7530d3c28b610933b7c213241437fa77422b7af6  $archive" | sha256sum --check
+          echo "6be43434f1fe1ed2f4438e820e3cd636fac551df7090d90db258f0ba223d1de9  $archive" | sha256sum --check
           mkdir -p "$prefix"
           tar -xzf "$archive" --strip-components=1 -C "$prefix"
           tool="$(find "$prefix" -path '*/bin/circt-opt' -print -quit)"
@@ -107,9 +107,7 @@ jobs:
           crates/circt-sys/regenerate.sh --check
 
   macos-workers:
-    # This release distributes the full macOS compiler only for x86_64.
-    # The tools have a minimum deployment target of macOS 15.0.
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 20
     env:
       MACOSX_DEPLOYMENT_TARGET: '15.0'
@@ -121,9 +119,9 @@ jobs:
           archive="$RUNNER_TEMP/circt.tar.gz"
           export CIRCT_ROOT="$RUNNER_TEMP/circt"
           curl --fail --location --silent --show-error --retry 3 \
-            https://github.com/llvm/circt/releases/download/firtool-1.143.0/circt-full-shared-macos-x64.tar.gz \
+            https://github.com/llvm/circt/releases/download/firtool-1.162.0/circt-full-shared-macos-arm64.tar.gz \
             --output "$archive"
-          echo "05c035e4738f838dcc8a12b2ee0b4deba403143610590888dc04786c410e1a72  $archive" | shasum -a 256 -c -
+          echo "de13d0a16d45d5c39f4222d8db560a10c37f9ad0155f8e343ca8b60a7ce81472  $archive" | shasum -a 256 -c -
           mkdir -p "$CIRCT_ROOT"
           tar -xzf "$archive" --strip-components=1 -C "$CIRCT_ROOT"
           export PATH="$CIRCT_ROOT/bin:$PATH"

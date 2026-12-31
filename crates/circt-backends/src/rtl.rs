@@ -92,9 +92,9 @@ fn validate(design: &Design, backend: &str) -> Result<()> {
             "{backend} requires portable RTL identifiers"
         )));
     }
-    if ports.is_empty() || ports.iter().any(|p| !(1..=64).contains(&p.width)) {
+    if ports.is_empty() || ports.iter().any(|p| !(1..=(1 << 20)).contains(&p.width)) {
         return Err(unsupported(format!(
-            "{backend} port adapter accepts scalar ports of 1 to 64 bits"
+            "{backend} port adapter accepts scalar ports of 1 to 1048576 bits"
         )));
     }
     Ok(())
@@ -177,12 +177,36 @@ fn wrapper(work: &Path, ports: &[Port], model: &str) -> Result<()> {
     }
     let names: Vec<_> = ports.iter().map(|p| p.name.as_str()).collect();
     let quoted = names.join("\", \"");
+    let widths = ports
+        .iter()
+        .map(|p| p.width.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
     let input_csv = names[..inputs].join(",");
     let output_csv = names[inputs..].join(",");
     let source = format!(
         r#"#include <cstdint>
 #include <cstring>
+#include <algorithm>
 static constexpr unsigned input_count = {inputs};
+static constexpr unsigned port_widths[] = {{{widths}}};
+
+// Both supported hosts store ARC and Verilator public fields in little-
+// endian order. Copy the final partial word without touching adjacent state.
+static inline unsigned word_bits(unsigned i, unsigned word) {{
+  return std::min(64u, port_widths[i] - word * 64);
+}}
+static inline uint64_t read_word(const void *ptr, unsigned i, unsigned word) {{
+  const unsigned n = word_bits(i, word);
+  uint64_t result = 0;
+  std::memcpy(&result, static_cast<const uint8_t *>(ptr) + word * 8, (n + 7) / 8);
+  return result & (UINT64_MAX >> (64 - n));
+}}
+static inline void write_word(void *ptr, unsigned i, unsigned word, uint64_t value) {{
+  const unsigned n = word_bits(i, word);
+  value &= UINT64_MAX >> (64 - n);
+  std::memcpy(static_cast<uint8_t *>(ptr) + word * 8, &value, (n + 7) / 8);
+}}
 static const char *port_names[] = {{"{quoted}"}};
 static const char input_csv[] = "{input_csv}";
 static const char output_csv[] = "{output_csv}";

@@ -27,7 +27,7 @@ fn stamp(path: &Path) -> Result<Stamp, String> {
     ))
 }
 
-pub const RELEASE: &str = "firtool-1.143.0";
+pub const RELEASE: &str = "firtool-1.162.0";
 pub const BYTECODE: &[u8] = b"ML\xefR";
 
 // The verify pipeline is fixed. Keep the exact input digest so changes to
@@ -317,11 +317,15 @@ impl Toolchain {
             };
             Self::run(project.arg(LATCH), &parsed)?
         } else {
-            let hw = Self::run(
-                self.worker_at("circt-worker", &opt)?.arg("lower-firrtl"),
-                &parsed,
-            )
-            .map_err(|e| format!("firtool FIRRTL lowering failed ({RELEASE})\n{e}"))?;
+            let mut worker = self.worker_at("circt-worker", &opt)?;
+            worker.arg("lower-firrtl");
+            // The v7 typed format uses leaf-addressable interfaces at every
+            // level. Preserve the v5 projection for existing circuit digests.
+            if source.starts_with(b"FIRRTL version 7.") {
+                worker.arg("--scalar-ports");
+            }
+            let hw = Self::run(&mut worker, &parsed)
+                .map_err(|e| format!("firtool FIRRTL lowering failed ({RELEASE})\n{e}"))?;
             if !hw.starts_with(BYTECODE) {
                 return Err("FIRRTL worker produced no hardware bytecode".into());
             }

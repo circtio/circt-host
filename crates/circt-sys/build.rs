@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::{env, fs};
 
-const RELEASE: &str = "firtool-1.143.0";
+const RELEASE: &str = "firtool-1.162.0";
 
 fn main() {
     println!("cargo:rerun-if-env-changed=CIRCT_ROOT");
@@ -14,7 +14,7 @@ fn main() {
             let tool = env::split_paths(&env::var_os("PATH").unwrap_or_default())
                 .map(|dir| dir.join("circt-opt"))
                 .find(|path| path.is_file())
-                .expect("Set CIRCT_ROOT to the shared firtool-1.143.0 prefix");
+                .expect("Set CIRCT_ROOT to the shared firtool-1.162.0 prefix");
             fs::canonicalize(tool)
                 .unwrap()
                 .parent()

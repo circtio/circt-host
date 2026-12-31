@@ -171,7 +171,7 @@ for op in [b'divu', b'modu', b'divs', b'mods']:
 bus = b"""hw.module @Bus(in %a: i4, in %b: i4, out y: i4) {
   %time = llhd.constant_time <0ns, 0d, 1e>
   %zero = hw.constant 0 : i4
-  %shared = llhd.sig %zero : i4
+  %shared = llhd.sig %zero : <i4>
   llhd.drv %shared, %a after %time : i4
   llhd.drv %shared, %b after %time : i4
   %y = llhd.prb %shared : i4
@@ -184,11 +184,25 @@ require(b'comb.or %a, %b', command(bus, 'resolve-signals', 'Bus.shared'))
 
 # This is the resultful form after llhd-hoist-signals. The dual-edge case
 # samples a data input on *both* transitions, keeping two state elements.
+# Since 1.162 a signal may have no initializer. Use the reference's element
+# type, and never supply a zero where a design observes an undriven signal.
+uninitialized = b"""hw.module @Wire(in %a: i8, out y: i8) {
+  %time = llhd.constant_time <0ns, 0d, 1e>
+  %wire = llhd.sig : <i8>
+  llhd.drv %wire, %a after %time : i8
+  %y = llhd.prb %wire : i8
+  hw.output %y : i8
+}
+"""
+require(b'hw.output %a', command(uninitialized, 'resolve-signals'))
+command(uninitialized.replace(b'llhd.drv %wire, %a after %time : i8', b''),
+        'resolve-signals', fail=b'undriven LLHD signal')
+
 dual = b"""hw.module @Sample(in %clk: i1, in %d: i1, out q: i1) {
   %delay = llhd.constant_time <0ns, 0d, 1e>
   %true = hw.constant true
   %false = hw.constant false
-  %q = llhd.sig %true {rhdl.initial = true} : i1
+  %q = llhd.sig %true {rhdl.initial = true} : <i1>
   %value:2 = llhd.process -> i1, i1 {
     cf.br ^idle(%false, %false : i1, i1)
   ^idle(%data: i1, %enable: i1):
@@ -238,7 +252,7 @@ require(b'seq.to_clock %clk', result)
 memory = b"""      hw.module @shared(in %clk : i1, in %we : i1, in %addr : i2, in %data : i8, out y : i8) {
         %delay = llhd.constant_time <0ns, 0d, 1e>
         %empty = hw.aggregate_constant [0 : i8, 0 : i8, 0 : i8, 0 : i8] : !hw.array<4xi8>
-        %Memory = llhd.sig %empty : !hw.array<4xi8>
+        %Memory = llhd.sig %empty : <!hw.array<4xi8>>
         %clock = seq.to_clock %clk
         %zero = hw.constant 0 : i2
         %const = hw.constant 42 : i8

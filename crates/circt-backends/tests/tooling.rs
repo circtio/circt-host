@@ -211,7 +211,7 @@ fn file_helpers_share_the_staging_rules_and_verify_origin() {
     let llhd = dir.path().join("leftover.mlir");
     fs::write(
         &llhd,
-        "hw.module @T(in %a:i1) { %s = llhd.sig %a : i1\n hw.output }",
+        "hw.module @T(in %a:i1) { %s = llhd.sig %a : <i1>\n hw.output }",
     )
     .unwrap();
     let checked = json!({"arc_mlir_path":input,"check_paths":[llhd]});

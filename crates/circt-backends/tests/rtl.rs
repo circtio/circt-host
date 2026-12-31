@@ -43,7 +43,7 @@ fn checked_arc_initializer() {
 
 #[test]
 fn reject_nonportable_ports_before_invoking_a_compiler() {
-    for (name, width) in [("ok", 65), ("$bad", 1)] {
+    for (name, width) in [("ok", (1 << 20) + 1), ("$bad", 1)] {
         let source = format!("hw.module @Unsafe(in %{name}: i{width}, out y: i{width}) {{ hw.output %{name} : i{width} }}");
         let design = Design::from_mlir(&host(), source.as_bytes(), None).unwrap();
         for backend in ["verilator", "arcilator"] {
@@ -166,7 +166,7 @@ fn normalization_reports_passes_and_rejects_incomplete_llhd() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("input file.mlir");
     let llhd = r#"hw.module @Pass(in %d: i1, out q: i1) {
-        %wire = llhd.sig %d : i1
+        %wire = llhd.sig %d : <i1>
         llhd.combinational { llhd.yield }
         %q = llhd.prb %wire : i1
         hw.output %q : i1

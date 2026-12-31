@@ -59,6 +59,21 @@ pub(super) fn build(design: &Design, work: &Path, output: &Path, projected: &[u8
     for (i, port) in design.interface().iter().enumerate() {
         // Verilator escapes repeated underscores in public member names.
         let field = port.name.replace("__", "___05F");
+        if port.width > 64 {
+            writeln!(
+                reads,
+                "      case {i}: return read_word(dut.{field}.data(), i, word);"
+            )
+            .unwrap();
+            if port.direction == "in" {
+                writeln!(
+                    writes,
+                    "      case {i}: write_word(dut.{field}.data(), i, word, value); return;"
+                )
+                .unwrap();
+            }
+            continue;
+        }
         writeln!(reads, "      case {i}: return dut.{field};").unwrap();
         if port.direction == "in" {
             writeln!(
@@ -79,12 +94,12 @@ struct Model {{
   VRhdl dut{{&context}};
   ~Model() {{ dut.final(); }}
   void eval() {{ dut.eval(); }}
-  uint64_t read(unsigned i) {{
+  uint64_t read(unsigned i, unsigned word = 0) {{
     switch (i) {{
 {reads}      default: return 0;
     }}
   }}
-  void write(unsigned i, uint64_t value) {{
+  void write(unsigned i, uint64_t value, unsigned word = 0) {{
     switch (i) {{
 {writes}      default: return;
     }}

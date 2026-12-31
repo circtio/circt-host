@@ -33,7 +33,13 @@ impl Manager {
 impl Module<'_> {
     /// The input is the pinned parser's FIRRTL dialect module. Return the HW
     /// module before projection and before restoration of SDK metadata.
-    pub fn lower_firrtl(mut self) -> Result<Vec<u8>> {
+    pub fn lower_firrtl(self) -> Result<Vec<u8>> {
+        self.lower_firrtl_with_ports(false)
+    }
+
+    /// Project aggregate ports through the whole instance tree when a
+    /// frontend addresses leaf signals, including on private modules.
+    pub fn lower_firrtl_with_ports(mut self, scalar: bool) -> Result<Vec<u8>> {
         // SAFETY: Both handles stay in this scope and only attached operations
         // of the verified input are accessed before running the passes.
         unsafe {
@@ -52,7 +58,11 @@ impl Module<'_> {
             sys::circtFirtoolOptionsSetBuildMode(options.0, sys::CIRCT_FIRTOOL_BUILD_MODE_DEFAULT);
             sys::circtFirtoolOptionsSetPreserveAggregate(
                 options.0,
-                sys::CIRCT_FIRTOOL_PRESERVE_AGGREGATE_MODE_ONE_DIM_VEC,
+                if scalar {
+                    sys::CIRCT_FIRTOOL_PRESERVE_AGGREGATE_MODE_NONE
+                } else {
+                    sys::CIRCT_FIRTOOL_PRESERVE_AGGREGATE_MODE_ONE_DIM_VEC
+                },
             );
             sys::circtFirtoolOptionsSetPreserveValues(
                 options.0,

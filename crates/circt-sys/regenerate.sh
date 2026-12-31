@@ -3,12 +3,12 @@
 # the checked-in declarations and do not run bindgen or require libclang.
 set -euo pipefail
 cd "$(dirname "$0")"
-: "${CIRCT_ROOT:?Set CIRCT_ROOT to the shared firtool-1.143.0 release}"
+: "${CIRCT_ROOT:?Set CIRCT_ROOT to the shared firtool-1.162.0 release}"
 test "$(bindgen --version)" = 'bindgen 0.71.1' || {
   echo 'Expected bindgen-cli 0.71.1' >&2
   exit 1
 }
-"$CIRCT_ROOT/bin/circt-opt" --version | grep -Eq 'CIRCT firtool-1[.]143[.]0(-|$)'
+"$CIRCT_ROOT/bin/circt-opt" --version | grep -Eq 'CIRCT firtool-1[.]162[.]0(-|$)'
 tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT
 bindgen wrapper.h --rust-target 1.82 --no-doc-comments --no-derive-debug \

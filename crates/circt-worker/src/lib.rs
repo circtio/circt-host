@@ -45,12 +45,13 @@ pub fn worker(args: &[String], input: Vec<u8>) -> Result<Vec<u8>> {
         Context::new()?.parse(quoted.clone())?;
         return Ok(quoted);
     }
-    if args != ["lower-firrtl"] {
+    let scalar = args == ["lower-firrtl", "--scalar-ports"];
+    if !scalar && args != ["lower-firrtl"] {
         return Err("Unknown CIRCT worker operation".into());
     }
     Context::new()?
         .parse(fields::quote_fields(input))?
-        .lower_firrtl()
+        .lower_firrtl_with_ports(scalar)
 }
 
 pub fn import(args: &[String], input: Vec<u8>) -> Result<Vec<u8>> {

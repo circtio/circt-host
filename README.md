@@ -28,7 +28,7 @@ labels, unsupported behavior and the boundary between recovery and printing.
 ## Build a design
 
 Install stable Rust and the **full shared** distribution of
-[firtool-1.143.0](https://github.com/llvm/circt/releases/tag/firtool-1.143.0).
+[firtool-1.162.0](https://github.com/llvm/circt/releases/tag/firtool-1.162.0).
 Set `CIRCT_ROOT` to its unpacked prefix. Run the following from this checkout
 on Linux x86-64 or Intel macOS 15 and newer.
 
@@ -45,20 +45,10 @@ nine-bit result through a custom backend. The [builder alone](crates/circt-build
 can construct and print FIRRTL without CIRCT installed. The core checks the
 pinned tools before verifying any new design.
 
-On Apple Silicon, install Rosetta for the pinned x86-64 tools. Build the
-client library for the local process and only the workers for Intel.
-The pinned `llc` supports x86. Arcilator uses the native Clang from
-Xcode Command Line Tools to compile generated LLVM IR for arm64.
-
-~~~sh
-export PATH="$CIRCT_ROOT/bin:$PATH"
-export MACOSX_DEPLOYMENT_TARGET=15.0
-rustup target add x86_64-apple-darwin
-cargo build --locked -p circt-capi
-cargo build --locked -p circt-worker --target x86_64-apple-darwin
-export CIRCT_HOST_BIN="$PWD/target/x86_64-apple-darwin/debug"
-cargo run --locked -p circt-core --example compile
-~~~
+On macOS 15 or later, use native Apple Silicon tools and set
+`MACOSX_DEPLOYMENT_TARGET=15.0`. Intel Macs require a source build
+of the same release with shared libraries. Use the native architecture
+for the compiler, workers and Rust client.
 
 The Rust `Context` accepts the worker directory. The C API accepts its
 absolute UTF-8 path. Clients locate the library separately. The Ruby
@@ -78,7 +68,9 @@ absolute UTF-8 path. Clients locate the library separately. The Ruby
 * Use `Design::build_model` with `interpreter`, `jit`, `compiler`,
   `arcilator` or `verilator`. The Rust engines consume an RHDP v1 plan.
   The RTL adapters compile a private copy and accept portable scalar
-  ports between one and 64 bits. They require C++ and the matching
+  ports up to 1,048,576 bits. Ports above 64 bits use indexed little-endian
+  word transfers. Existing scalar models remain loadable. The adapters
+  require C++ and the matching
   backend tools, including Verilator 5.048 for that backend.
 * Implement [`Backend`](crates/circt-backends/src/model.rs) and call
   `Design::build_with` for a custom backend. Its recipe supplies the
