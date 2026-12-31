@@ -9,48 +9,125 @@ structure, source types and control flow.
 
 ## Using Rust
 
-Build the host workers and put the pinned CIRCT binaries on `PATH`. Set
-`CIRCT_HOST_BIN` to the directory containing `circt-host` and
-`circt-host-import`. Source-level Verilog additionally needs
+Follow the [host build](../../README.md#build-a-design) to put the pinned
+CIRCT binaries on `PATH` and set `CIRCT_HOST_BIN` to the worker directory.
+Source-level Verilog additionally needs
 `pyslang==10.0.0` in `CIRCT_SLANG_PYTHON` or `python3`. VHDL synthesis
 uses `ghdl`. FIRRTL, direct Verilog compilation and hardware MLIR
-inspection need no Python packages.
+inspection need no Python packages. The examples below run from the
+`circt-host` root and use [Word](tests/word.sv), a configurable inverter.
+Use the local `circt-core` crate with its default `import` feature.
 
 ```rust
-use circt_import::{compile_verilog, read_verilog, CompileRequest, Toolchain, VerilogRequest};
+use circt_core::{builder::Circuit, import, raise, Context, Input};
 
-fn read_word() -> Result<(), String> {
+fn main() -> Result<(), String> {
     let bin = std::env::var_os("CIRCT_HOST_BIN").ok_or("Missing worker directory")?;
-    let tools = Toolchain::new(bin);
-    let path = std::path::PathBuf::from("tests/word.sv");
-    let source = read_verilog(&tools, &VerilogRequest {
+    let ctx = Context::new(bin);
+    let path = std::path::PathBuf::from("crates/circt-import/tests/word.sv");
+    let source = import::read_verilog(&ctx.tools, &import::VerilogRequest {
         path: path.clone(),
         top: "Word".into(),
+        parameters: [("WIDTH".into(), 7.into())].into_iter().collect(),
         ..Default::default()
     })?;
     assert_eq!(source["metadata"]["modules"]["Word"]["configuration"], "reusable");
+    assert_eq!(source["modules"]["Word"]["ports"][0][2], "WIDTH");
 
-    let output = compile_verilog(&tools, &CompileRequest {
+    let output = import::compile_verilog(&ctx.tools, &import::CompileRequest {
         path,
         top: Some("Word".into()),
+        tool_args: vec!["-GWIDTH=7".into()],
         ..Default::default()
     })?;
-    let design = output.design(&tools)?;
-    for module in design.local_modules()? {
-        let plan = circt_raise::hw::raise(&module)?;
+    let design = output.design(&ctx.tools)?;
+    let modules = design.local_modules()?;
+    for module in &modules {
+        let plan = raise::hw::raise(module)?;
         assert!(plan.missing_outputs.is_empty());
     }
+    let circuit = Circuit::new(design.top(), modules);
+    let rebuilt = ctx.compile(Input::Builder(circuit), None, false)?;
+    assert_eq!(rebuilt.interface()[0].width, 7);
     Ok(())
 }
 ```
 
-The same APIs are re-exported as `circt_core::import` and
-`circt_core::raise` with the `import` feature enabled. Errors carry
-source locations or compiler diagnostics. The Rust APIs use raw bytes
-for text or bytecode. The JSON request interface encodes an `mlir`
-input in standard base64 and uses UTF-8 for other text. Use integer-aware
-JSON readers for wide constants. The builder model represents bit
-patterns as decimal strings.
+## From a C client
+
+Use [ABI 1](../../ABI.md) to create a context and check `capabilities`
+with `{}`. The following JSON blocks are payloads for `circtio_request`.
+Check the status before decoding each reply and release every nonzero
+handle. Use integer-aware JSON readers for wide constants. Builder
+bit patterns are decimal strings. For inspection requests with an
+`mlir` input, encode the MLIR text or bytecode in standard base64.
+
+### Preserve generator structure
+
+Send `import.verilog` to the context.
+
+```json
+{"path":"crates/circt-import/tests/word.sv","top":"Word","parameters":{"WIDTH":7}}
+```
+
+The reply has a `top` string, a `modules` map of source plans and a
+`metadata.modules` map keyed by the same names. `metadata.modules.Word`
+records `configuration: "reusable"`, declared default 4 and effective
+width 7. `modules.Word.ports` contains `["in","d","WIDTH",false]`
+(direction, name, width, signed). `behavior.y` selects a zero-based
+entry in `nodes`. Each node starts with its operator and width, followed
+by operands. Here `["~","WIDTH",1]` inverts node 1, the input `d`.
+To inspect both readers first, send the same request to
+`import.verilog_facts` and pass its entire reply to `raise.verilog`.
+
+For an elaborated circuit, send `import.firrtl` to the context.
+
+```json
+{"text":"FIRRTL version 5.1.0\ncircuit Pass:\n  public module Pass:\n    input a: UInt<7>\n    output y: UInt<7>\n    connect y, a\n"}
+```
+
+The reply uses the same outer maps. `metadata.modules.Pass.configuration`
+is `"fixed"`. This plan uses port objects and an `expressions` array.
+`modules.Pass.combinational.y` is 0, indexing `{"signal":"a"}`.
+
+A language printer consumes these source-specific plans to preserve
+parameters, types and control flow in editable code. Run that language's
+frontend to compile the edits. Neither report is a construction batch.
+
+### Rebuild a fixed configuration
+
+Send `import.compile_verilog` to the context with the same width.
+
+```json
+{"path":"crates/circt-import/tests/word.sv","top":"Word","tool_args":["-GWIDTH=7"]}
+```
+
+1. The reply contains `mlir`, `top`, `files` and `provenance`. Pass the
+   decoded UTF-8 `mlir` text and `top` to `circtio_compile` with
+   `CIRCTIO_MLIR`. For FIRRTL, compile the original text with
+   `CIRCTIO_FIRRTL` instead.
+2. Request `modules` on the **design** with an empty payload. The reply
+   is an array of typed builder modules. Edit this array for the fixed
+   design. Both ports of `Word` now have numeric width 7.
+3. To recover printable hardware structure, request `raise.hw` on the
+   **context** with a `module` field containing one of the module objects.
+   Check `missing_outputs`. To get the modules and plans together from
+   saved hardware, send `import.hw` with `top` set to `"Word"` and `mlir`
+   set to the base64-encoded bytecode. Pair `modules[i]` with `plans[i]`.
+4. Serialize only `top` and the `modules` array as a
+   [construction batch](https://github.com/circtio/circt-contracts/blob/main/schemas/construction.schema.json).
+   Pass the batch to `circtio_compile` with `CIRCTIO_BUILDER` to get a
+   new design. The `build` context request returns FIRRTL for inspection.
+
+Check both designs with the [session example](../../test/session.c).
+Request `build-model` with `{"backend":"interpreter","target":"native"}`
+on each design. Open each returned directory with `circtio_session_open`,
+the same target and backend, and the trusted interpreter library. Send
+`run` to each session. Both seven-bit inverters should return `["122"]`.
+
+```json
+[{"poke":["d",5]},"evaluate",{"expect":["y",122]},{"peek":"y"}]
+```
 
 ## Choosing an operation
 
@@ -64,7 +141,7 @@ patterns as decimal strings.
 | `compile_verilog`, `compile_mixed` | `import.compile_verilog`, `import.compile_mixed` | A `CompileRequest` with `path` and optional `top`, `out_dir`, `tool_args` and `wired_or` returns normalized `mlir`, `top`, source `files` and `provenance`. |
 | `mixed::resolve`, `mixed::stage` | `import.mixed_config`, `import.mixed` | Resolve or stage a mixed-language source tree using `manifest` or `input`, `out_dir` and optional `top`. |
 
-The plan schema is shared within a compiler release. Expression IDs are
+Keep clients and plan formats on the same compiler release. Expression IDs are
 local to one module, and SSA identities are local to one inspection.
 Keep the complete report together when saving or replaying facts.
 
