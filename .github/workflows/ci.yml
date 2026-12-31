@@ -34,6 +34,16 @@ jobs:
           echo "CIRCT_ROOT=$(dirname "$bin")" >> "$GITHUB_ENV"
           echo "CARGO_TARGET_DIR=$GITHUB_WORKSPACE/target" >> "$GITHUB_ENV"
           echo "CIRCT_HOST_BIN=$GITHUB_WORKSPACE/target/debug" >> "$GITHUB_ENV"
+      - name: Install Verilator 5.048 for the compiled port ABI tests
+        run: |
+          set -euo pipefail
+          pkg="$RUNNER_TEMP/verilator.deb"
+          curl --fail --location --silent --show-error --retry 3 \
+            https://snapshot.debian.org/file/86236efac42b01d92aa500dad14d8a5678cf90dc \
+            --output "$pkg"
+          echo "e387099b34343ee76d3322e3cc86b3059d65c716e1d3fb2469fc366d52f9b596  $pkg" | sha256sum --check
+          dpkg-deb --extract "$pkg" "$RUNNER_TEMP/verilator"
+          echo "$RUNNER_TEMP/verilator/usr/bin" >> "$GITHUB_PATH"
       - name: Build native library and isolated workers
         run: |
           cargo build --locked --workspace
@@ -46,7 +56,7 @@ jobs:
           for example in abi design; do
             cc -Wall -Wextra -Werror -Iinclude "test/$example.c" -L"$CIRCT_HOST_BIN" \
               -lcirctio -Wl,-rpath,"$CIRCT_HOST_BIN" -o "$RUNNER_TEMP/$example"
-            "$RUNNER_TEMP/$example" "$CIRCT_HOST_BIN"
+            env -u LD_LIBRARY_PATH "$RUNNER_TEMP/$example" "$CIRCT_HOST_BIN"
           done
           # The client library must load even on a machine without LLVM.
           deps="$(readelf -d "$CIRCT_HOST_BIN/libcirctio.so")"
@@ -61,5 +71,17 @@ jobs:
           cmake --install build --prefix "$RUNNER_TEMP/install"
       - name: Confirm generated C API declarations match the pinned release
         run: |
-          cargo install --locked --version 0.71.1 bindgen-cli
+          set -euo pipefail
+          # Debian bindgen 0.71.1-6, used only for declaration regeneration.
+          pkg="$RUNNER_TEMP/bindgen.deb"
+          curl --fail --location --silent --show-error --retry 3 \
+            https://snapshot.debian.org/file/323af84a39af9cfd51a4910057299f79abe61611 \
+            --output "$pkg"
+          echo "c06f6bc10891c310b718bb949aa84bb541dc5376b20ce8416417e81eedeb9281  $pkg" | sha256sum --check
+          dpkg-deb --extract "$pkg" "$RUNNER_TEMP/bindgen"
+          export PATH="$RUNNER_TEMP/bindgen/usr/bin:$PATH"
+          if ! compgen -G '/usr/lib/llvm-*/lib/libclang-[0-9]*.so*' >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install --no-install-recommends -y libclang1-18
+          fi
           crates/circt-sys/regenerate.sh --check
