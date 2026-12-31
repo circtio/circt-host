@@ -7,6 +7,7 @@ mod infix;
 mod memory;
 mod model;
 mod packed;
+mod specialize;
 mod state;
 mod wrapper;
 
@@ -16,6 +17,7 @@ pub use infix::infix_width;
 pub use model::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+pub use specialize::{specialize, Hierarchy, Specialization};
 pub use wrapper::{emit_wrapper, ExternalPort, ExternalType};
 
 pub const FIRRTL_VERSION: &str = "5.1.0";

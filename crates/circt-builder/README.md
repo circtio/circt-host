@@ -58,6 +58,12 @@ nine-bit values.
 - Use `Module::infix` when the language requests width inference. Use
   `Expr::Binary` for an explicitly sized result. Literal values are decimal
   strings so wide integers survive a foreign-language boundary.
+- For parameterized generators pass child-first definitions to
+  `Hierarchy::names` (the `specialize` request for foreign clients). Each child
+  maps an instance name to a preceding definition index. Only colliding base
+  names need suffixes. The selected top keeps its public name. Signatures
+  include the generator identity, parameters sorted by name, memory contents
+  and the specialized child symbols in declaration order.
 - Pass the top symbol and all module definitions to `Circuit::new`. The
   returned `Emission` includes FIRRTL, referenced source filenames and latch
   labels. Attach a relative filename and line to an assignment's `origin`

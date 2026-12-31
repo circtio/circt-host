@@ -108,6 +108,9 @@ pub(crate) fn check_names<'a>(names: impl Iterator<Item = &'a str>, kind: &str) 
             invalid = Some(raw);
         }
         if let Some(prev) = seen.insert(id, raw) {
+            if prev == raw {
+                return Err(format!("Duplicate FIRRTL {kind} name {raw}"));
+            }
             return Err(format!("Conflicting FIRRTL {kind} names {prev} and {raw}"));
         }
     }

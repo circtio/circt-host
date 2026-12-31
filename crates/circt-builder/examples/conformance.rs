@@ -1,6 +1,6 @@
 //! Cross-check the typed Rust and language-neutral construction APIs against
 //! the published circt-conformance checkout supplied on the command line.
-use circt_builder::{build, Circuit};
+use circt_builder::{build, specialize, Circuit, Hierarchy};
 use serde::Deserialize;
 use serde_json::Value;
 use std::error::Error;
@@ -27,6 +27,14 @@ fn main() -> Result<(), Box<dyn Error>> {
             .nth(1)
             .ok_or("Pass the circt-conformance directory")?,
     );
+    let binding: Value = serde_json::from_slice(&fs::read(dir.join("specialization.json"))?)?;
+    assert_eq!(binding["format"], "circt.conformance.specialization.v1");
+    let hierarchy: Hierarchy = serde_json::from_value(binding["request"].clone())?;
+    let request = specialize(binding["request"].clone())?;
+    assert_eq!(serde_json::to_value(hierarchy.names()?)?, binding["names"]);
+    assert_eq!(request["names"], binding["names"]);
+    println!("Verified specialization symbols through Rust and the specialize request");
+
     let corpus: Corpus = serde_json::from_slice(&fs::read(dir.join("construction.json"))?)?;
     assert_eq!(corpus.format, "circt.conformance.construction.v1");
     assert_eq!(corpus.firrtl, circt_builder::FIRRTL_VERSION);
