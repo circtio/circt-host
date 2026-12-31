@@ -174,7 +174,12 @@ struct Arcilator {
 }
 
 pub(super) fn arcilator(input: &str, layout: &str, output: &str, extra: &[String]) -> Vec<String> {
+    // The native and WASM adapters own model storage and clocking. A
+    // standalone driver introduces calls to the JIT-only runtime.
     let mut args = vec!["arcilator".into(), input.into()];
+    if !extra.iter().any(|a| a.starts_with("--no-generate-driver")) {
+        args.push("--no-generate-driver".into());
+    }
     if !extra
         .iter()
         .any(|a| a.starts_with("--split-funcs-threshold="))
