@@ -18,6 +18,10 @@ def run(data, *args):
     return subprocess.run(args, input=data, stdout=subprocess.PIPE, check=True).stdout
 
 
+for worker in ('circt-host', 'circt-host-import', 'circt-worker'):
+    assert run(b'', workers / worker, '--circtio-protocol') == f'{worker} 1\n'.encode()
+
+
 def command(data, name, *args, fail=None):
     if fail is None:
         seen.add(name)

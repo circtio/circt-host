@@ -1,3 +1,11 @@
-# Browser build inputs are hashed byte for byte.
-src/*.h text eol=lf
-src/*.cpp text eol=lf
+# Keep the compiler and browser model fingerprints stable across checkouts.
+*.rs text eol=lf
+*.py text eol=lf
+*.toml text eol=lf
+*.h text eol=lf
+*.fir text eol=lf
+*.mlir text eol=lf
+*.map text eol=lf
+Cargo.lock text eol=lf
+# Preserve the exact assembly printed by the pinned toolchain.
+crates/circt-backends/tests/golden/*.mlir whitespace=-blank-at-eof

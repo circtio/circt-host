@@ -252,7 +252,13 @@ pub(super) fn build(design: &Design, work: &Path, output: &Path, projected: Vec<
         .ok_or_else(|| unsupported(format!("Missing ARC state for {}", design.top())))?;
     let body = model(design, layout, reset.as_deref().unwrap_or_default())?;
     wrapper(work, design.interface(), &body)?;
-    command(Command::new(llc(&arc)?).current_dir(work).args([
+    let mut llvm = Command::new(llc(&arc)?);
+    // The pinned LLVM distribution runs under Rosetta on Apple Silicon.
+    // The object will be linked and loaded by the arm64 client process.
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        llvm.arg("-mtriple=arm64-apple-macosx15.0");
+    }
+    command(llvm.current_dir(work).args([
         "-filetype=obj",
         "-O2",
         "-relocation-model=pic",

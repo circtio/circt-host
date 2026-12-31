@@ -1,0 +1,57 @@
+/* Compile an eight-bit incrementer without a host language runtime. */
+#include "circtio.h"
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static char *bytes(uint64_t result, size_t *len) {
+  *len = circtio_result_size(result);
+  char *data = malloc(*len + 1);
+  assert(data && circtio_result_copy(result, (uint8_t *)data, *len) == *len);
+  data[*len] = 0;
+  if (circtio_result_status(result)) fprintf(stderr, "%s\n", data);
+  assert(circtio_result_status(result) == 0 && circtio_release(result));
+  return data;
+}
+
+static char *query(uint64_t design, const char *op, const char *data, size_t *len) {
+  uint64_t result = circtio_request(design, (const uint8_t *)op, strlen(op),
+                                   (const uint8_t *)data, strlen(data));
+  assert(result);
+  return bytes(result, len);
+}
+
+int main(int argc, char **argv) {
+  assert(argc == 2);
+  const char *batch =
+      "{\"top\":\"Plus\",\"modules\":[{\"name\":\"Plus\","
+      "\"ports\":[{\"name\":\"d\",\"direction\":\"in\",\"width\":8},"
+      "{\"name\":\"q\",\"direction\":\"out\",\"width\":8}],"
+      "\"exprs\":[{\"signal\":[8,\"d\"]},{\"literal\":[8,\"1\"]},"
+      "{\"binary\":[8,\"+\",0,1]}],\"assigns\":[{\"target\":\"q\",\"expr\":2}]}]}";
+  uint64_t ctx = circtio_context_create((const uint8_t *)argv[1], strlen(argv[1]));
+  assert(ctx);
+  uint64_t design = circtio_compile(ctx, CIRCTIO_BUILDER, (const uint8_t *)batch,
+                                    strlen(batch), NULL, 0, 0);
+  assert(design);
+  size_t len;
+  if (circtio_result_status(design)) free(bytes(design, &len));
+  assert(circtio_release(ctx));
+  char *source = query(design, "firrtl", "", &len);
+  assert(strstr(source, "circuit Plus") && strstr(source, "add("));
+  free(source);
+  char *hw = query(design, "mlir", "", &len);
+  assert(strstr(hw, "hw.module @Plus") && strstr(hw, "comb.add"));
+  free(hw);
+  char *code = query(design, "bytecode", "", &len);
+  assert(len > 4 && !memcmp(code,"ML\xefR",4));
+  free(code);
+  char *plan = query(design, "plan", "{\"backend\":\"interpreter\",\"target\":\"native\"}", &len);
+  assert(len > 76 && !memcmp(plan, "RHDP\1\0\0\0", 8));
+  free(plan);
+  assert(circtio_release(design));
+  assert(!circtio_request(design, NULL, 0, NULL, 0));
+  puts("C builder, FIRRTL, hardware MLIR, bytecode and execution plan passed");
+  return 0;
+}

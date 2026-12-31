@@ -1,0 +1,18 @@
+[package]
+name = "circt-capi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+name = "circtio"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["import"]
+import = ["circt-core/import"]
+[dependencies]
+circt-core = { path = "../circt-core", default-features = false }
+serde_json.workspace = true

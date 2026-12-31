@@ -44,12 +44,27 @@ jobs:
           echo "e387099b34343ee76d3322e3cc86b3059d65c716e1d3fb2469fc366d52f9b596  $pkg" | sha256sum --check
           dpkg-deb --extract "$pkg" "$RUNNER_TEMP/verilator"
           echo "$RUNNER_TEMP/verilator/usr/bin" >> "$GITHUB_PATH"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install the pinned Slang source reader
+        run: |
+          python -m venv "$RUNNER_TEMP/slang"
+          "$RUNNER_TEMP/slang/bin/python" -m pip install --only-binary=:all: pyslang==10.0.0
+          echo "CIRCT_SLANG_PYTHON=$RUNNER_TEMP/slang/bin/python" >> "$GITHUB_ENV"
       - name: Build native library and isolated workers
         run: |
           cargo build --locked --workspace
-          cargo test --locked --workspace
-          cargo fmt --check -p circt-sys -p circt-mlir -p circt-worker
-          cargo clippy --locked -p circt-sys -p circt-mlir -p circt-worker --all-targets -- -D warnings
+          cargo test --locked --workspace -- --include-ignored
+          cargo run --locked -p circt-core --example compile
+          cargo check --locked -p circt-capi --no-default-features
+          cargo fmt --all --check
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Check the generated C header
+        run: |
+          cargo install cbindgen --version 0.29.2 --locked --debug --target-dir "$RUNNER_TEMP/cbindgen"
+          cbindgen --config crates/circt-capi/cbindgen.toml --crate circt-capi --output "$RUNNER_TEMP/circtio.h"
+          diff -u include/circtio.h "$RUNNER_TEMP/circtio.h"
       - name: Check the public C ABI and the worker link boundary
         run: |
           set -euo pipefail
@@ -57,6 +72,11 @@ jobs:
             cc -Wall -Wextra -Werror -Iinclude "test/$example.c" -L"$CIRCT_HOST_BIN" \
               -lcirctio -Wl,-rpath,"$CIRCT_HOST_BIN" -o "$RUNNER_TEMP/$example"
             env -u LD_LIBRARY_PATH "$RUNNER_TEMP/$example" "$CIRCT_HOST_BIN"
+          done
+          cc -Wall -Wextra -Werror -Iinclude test/session.c -L"$CIRCT_HOST_BIN" \
+            -lcirctio -Wl,-rpath,"$CIRCT_HOST_BIN" -o "$RUNNER_TEMP/session"
+          for backend in arcilator verilator; do
+            env -u LD_LIBRARY_PATH "$RUNNER_TEMP/session" "$CIRCT_HOST_BIN" "$backend" ""
           done
           # The client library must load even on a machine without LLVM.
           deps="$(readelf -d "$CIRCT_HOST_BIN/libcirctio.so")"

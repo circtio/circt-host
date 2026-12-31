@@ -1,0 +1,16 @@
+module {
+  hw.module @Bridge<WIDTH: i4 = -8>(in %clk : !seq.clock, in %rst : i1, in %enable : i1, out q : i8) {
+    %c1_i8 = hw.constant 1 : i8 loc(#loc2)
+    %c0_i8 = hw.constant 0 : i8 loc(#loc3)
+    %r = seq.firreg %1 clock %clk sym @sym reset async %rst, %c0_i8 preset 42 {firrtl.random_init_start = 0 : ui64} : i8 loc(#loc3)
+    %0 = comb.add bin %r, %c1_i8 : i8 loc(#loc2)
+    %1 = comb.mux bin %enable, %0, %r : i8 loc(#loc5)
+    hw.output %r : i8 loc(#loc1)
+  } loc(#loc1)
+} loc(#loc)
+#loc = loc("<stdin>":0:0)
+#loc1 = loc("example.rb":11:3)
+#loc2 = loc("example.rb":18:11)
+#loc3 = loc("example.rb":16:7)
+#loc4 = loc("<stdin>":9:5)
+#loc5 = loc(fused[#loc4, #loc2, #loc3])

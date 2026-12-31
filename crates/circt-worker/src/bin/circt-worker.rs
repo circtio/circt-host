@@ -1,3 +1,3 @@
 fn main() -> std::process::ExitCode {
-    circt_worker::run(circt_worker::worker)
+    circt_worker::run(env!("CARGO_BIN_NAME"), circt_worker::worker)
 }
