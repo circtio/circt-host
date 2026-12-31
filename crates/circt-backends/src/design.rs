@@ -84,6 +84,8 @@ pub struct Definition {
     pub attributes: Map<String, Value>,
     pub ports: Vec<Port>,
     pub operations: Vec<Operation>,
+    #[serde(skip)]
+    pub(crate) output_origins: Vec<Vec<Origin>>,
 }
 impl Definition {
     pub fn inputs(&self) -> impl Iterator<Item = &Port> {
@@ -165,20 +167,23 @@ impl Reader<'_> {
         })
         .map(|attrs| attrs.into_iter().collect())
     }
+    fn origins(&mut self) -> Res<Vec<Origin>> {
+        self.list(|s| {
+            Ok(Origin {
+                file: s.text()?,
+                name: s.text()?,
+                line: s.u32()?,
+                column: s.u32()?,
+                end_line: s.u32()?,
+                end_column: s.u32()?,
+            })
+        })
+    }
     fn op(&mut self) -> Res<Operation> {
         Ok(Operation {
             name: self.text()?,
             location: self.text()?,
-            origins: self.list(|s| {
-                Ok(Origin {
-                    file: s.text()?,
-                    name: s.text()?,
-                    line: s.u32()?,
-                    column: s.u32()?,
-                    end_line: s.u32()?,
-                    end_column: s.u32()?,
-                })
-            })?,
+            origins: self.origins()?,
             attributes: self.attrs()?,
             operands: self.list(Self::u32)?,
             results: self.list(|s| {
@@ -209,7 +214,14 @@ impl Reader<'_> {
                 })
             })?);
         }
+        let output_origins = self.list(Self::origins)?;
+        if !output_origins.is_empty()
+            && output_origins.len() != ports.iter().filter(|p| p.direction == "out").count()
+        {
+            return Err("Inconsistent HW output location count".into());
+        }
         Ok(Definition {
+            output_origins,
             kind,
             location,
             attributes,
@@ -246,7 +258,7 @@ pub(crate) fn integer(attr: &str, width: u32) -> Res<BigInt> {
 
 pub fn read_definitions(records: &[u8]) -> Res<Definitions> {
     let mut reader = Reader(records);
-    if reader.text()? != "RHDL-CAPI-4" {
+    if reader.text()? != "RHDL-CAPI-5" {
         return Err("Incompatible CIRCT host".into());
     }
     let mut defs = Definitions::new();
@@ -456,8 +468,10 @@ mod tests {
     use super::*;
     #[test]
     fn framing() {
-        let s = b"\x0b\0\0\0RHDL-CAPI-4\0\0\0\0";
+        let s = b"\x0b\0\0\0RHDL-CAPI-5\0\0\0\0";
         assert!(read_definitions(s).unwrap().is_empty());
+        // An older worker lacks the independent output location records.
+        assert!(read_definitions(b"\x0b\0\0\0RHDL-CAPI-4\0\0\0\0").is_err());
         for i in 0..s.len() {
             assert!(read_definitions(&s[..i]).is_err())
         }

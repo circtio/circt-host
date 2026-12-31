@@ -118,14 +118,17 @@ diagnostics and pass failures from the client runtime.
 | `circt-host` | Typed inspection, symbol selection, metadata, wrapping, synthesis and ARC preparation |
 | `circt-host-import` | Initializers and SCF conversion with the extra import pass libraries |
 
-The internal `RHDL-CAPI-4` records stay between the worker and Rust.
+The internal `RHDL-CAPI-5` records stay between the worker and Rust.
 `firrtl-attributes` restores specialized parameters, presets and named
 ROMs using typed operations. `verilog-presets` packs initialized array
 registers on a private copy so declaration initializers use constants at
 time zero. `arc-presets` also handles tied-high clocks on the Arcilator
 copy. The shared hardware model retains its original storage and clocks.
 When a common subexpression feeds multiple outputs, the source map
-retains the operation and output locations together.
+retains the operation and output locations together. The worker passes
+those locations separately so the name of a port cannot hide the
+register that drives it. This keeps the register available for inspection
+immediately after reset, before a simulation step.
 
 For the complete Linux test run, install Python 3 with `pyslang==10.0.0`
 and both RTL toolchains. Set `CIRCT_SLANG_PYTHON` to the Python interpreter

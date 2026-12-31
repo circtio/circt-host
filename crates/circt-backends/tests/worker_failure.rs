@@ -26,7 +26,7 @@ fn preserve_failure_over_broken_pipe_and_recover() {
 #[test]
 fn malformed_protocol_counts_never_allocate_a_claimed_array() {
     let mut response = Vec::from(11_u32.to_le_bytes());
-    response.extend(b"RHDL-CAPI-4");
+    response.extend(b"RHDL-CAPI-5");
     response.extend(u32::MAX.to_le_bytes());
     assert!(read_definitions(&response)
         .unwrap_err()

@@ -39,7 +39,7 @@ def expect(actual, expected):
 
 
 def check_view(data):
-    # Decode only the RHDL-CAPI-4 records used by this hardware fixture.
+    # Decode only the RHDL-CAPI-5 records used by this hardware fixture.
     stream = io.BytesIO(data)
 
     def uint():
@@ -66,7 +66,7 @@ def check_view(data):
         expect(uint(), 0)  # regions
         return name, spans, operands, results
 
-    expect(text(), "RHDL-CAPI-4")
+    expect(text(), "RHDL-CAPI-5")
     expect(uint(), 1)
     expect(text(), "hw.module")
     text()  # location
@@ -74,6 +74,7 @@ def check_view(data):
     expect(items(lambda: (text(), text(), uint())),
            [("clock", "!seq.clock", 1), ("d", "i8", 8)])
     expect(items(lambda: (text(), text(), uint())), [("q", "i8", 8)])
+    items(lambda: items(lambda: (text(), text(), uint(), uint(), uint(), uint())))  # output sites
     reg, output = items(operation)
     expect(reg[0], "seq.compreg")
     expect(reg[1][0][:4], ("register.sv", "dff", 12, 6))

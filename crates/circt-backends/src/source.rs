@@ -17,11 +17,25 @@ impl Design {
     pub fn source_map(&self, files: &Map<String, Value>) -> Res<Value> {
         let mut operations = Map::new();
         for name in &self.order {
-            for (i, op) in self.definitions[name].operations.iter().enumerate() {
+            let def = &self.definitions[name];
+            // CSE can leave a single operation feeding several outputs. Keep
+            // every assignment in the map without changing storage identity.
+            let mut sites: HashMap<u32, Vec<&Origin>> = HashMap::new();
+            if let Some(out) = def.operations.iter().find(|op| op.name == "hw.output") {
+                for (&id, spans) in out.operands.iter().zip(&def.output_origins) {
+                    sites.entry(id).or_default().extend(spans);
+                }
+            }
+            for (i, op) in def.operations.iter().enumerate() {
+                let assignments = match op.results.as_slice() {
+                    [result] => sites.get(&result.id),
+                    _ => None,
+                };
                 let mut seen = HashSet::new();
                 let origins = op
                     .origins
                     .iter()
+                    .chain(assignments.into_iter().flatten().copied())
                     .filter(|o| o.file != "<stdin>" && seen.insert(*o))
                     .collect::<Vec<_>>();
                 let results = op

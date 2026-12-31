@@ -108,7 +108,7 @@ for source in [counter, memory]:
     if source == counter:
         require(b'example.rb', hw)
         require(b'preset 42', command(hw, 'firrtl-attributes'))
-        require(b'RHDL-CAPI-4', command(result, 'inspect'))
+        require(b'RHDL-CAPI-5', command(result, 'inspect'))
     require(b'hw.module', command(hw, 'project'))
 
 # CIRCT 1.143 prints these field identifiers without MLIR quoting, even in

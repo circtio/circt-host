@@ -92,3 +92,29 @@ fn shared_producer_keeps_its_assignment_locations_after_bytecode_replay() {
         assert_eq!(lines, [17, 22, 26]);
     }
 }
+
+#[test]
+fn port_locations_do_not_rename_register_storage() {
+    let tools = host();
+    let src = br#"
+        hw.module @Cpu(in %clk: !seq.clock, in %reset: i1, in %d: i16,
+                       out q: i16 loc("rhdl.q"("cpu.rb":23:1)),
+                       out mirror: i16 loc("cpu.rb":33:1)) {
+          %vector = hw.constant 65532 : i16
+          %addr_q = seq.firreg %d clock %clk reset async %reset, %vector : i16 loc("rhdl.addr"("cpu.rb":12:3))
+          hw.output %addr_q, %addr_q : i16, i16
+        }
+    "#;
+    let d = Design::from_mlir(&tools, src, None).unwrap();
+    let loaded = Design::from_mlir(&tools, d.bytecode(), None).unwrap();
+    let model = loaded.flat("").unwrap();
+    assert_eq!(model.regs[0].name, "addr");
+    assert_eq!(model.processes[0].reset_values["addr"].to_string(), "65532");
+    let map = loaded.source_map(&Default::default()).unwrap();
+    let id = map["signals"]["q"][0].as_str().unwrap();
+    let sites = map["operations"][id]["origins"].as_array().unwrap();
+    assert_eq!(sites.len(), 3);
+    assert_eq!(sites[0]["name"], "rhdl.addr");
+    assert_eq!(sites[1]["name"], "rhdl.q");
+    assert_eq!(sites[2]["line"], 33);
+}
