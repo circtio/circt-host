@@ -65,7 +65,11 @@ pub fn import(args: &[String], input: Vec<u8>) -> Result<Vec<u8>> {
 }
 
 fn wrapper_offset(args: &[String], length: usize) -> Option<usize> {
-    let [_, offset] = args else { return None };
+    let offset = match args {
+        [_, offset] => offset,
+        [_, offset, flag] if flag == "--emit-bytecode" => offset,
+        _ => return None,
+    };
     offset.parse().ok().filter(|&n| n > 0 && n < length)
 }
 
@@ -75,7 +79,12 @@ pub fn read(args: &[String], input: Vec<u8>) -> Result<Vec<u8>> {
         let n = wrapper_offset(args, input.len()).ok_or("Invalid wrapper offset")?;
         let mut source = input;
         let wrapper = source.split_off(n);
-        return ctx.parse(source)?.link_wrapper(wrapper);
+        let module = ctx.parse(source)?;
+        return if args.len() == 3 {
+            module.link_wrapper_bytecode(wrapper)
+        } else {
+            module.link_wrapper(wrapper)
+        };
     }
     let module: Module<'_> = ctx.parse(input)?;
     match args[0].as_str() {
@@ -89,6 +98,9 @@ pub fn read(args: &[String], input: Vec<u8>) -> Result<Vec<u8>> {
         "stub-modules" => module.stub_modules(&args[1..]),
         "tap-ports" => module.tap_ports(&args[1..]),
         "verilator-ports" => module.verilator_ports(&args[1..]),
+        "firrtl-attributes" if args == ["firrtl-attributes", "--emit-bytecode"] => {
+            module.firrtl_attributes_bytecode()
+        }
         "firrtl-attributes" => module.firrtl_attributes(),
         "inspect-source" => module.inspect_source(false),
         "inspect-source-modules" => module.inspect_source(true),

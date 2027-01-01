@@ -52,12 +52,25 @@ pub struct External {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Annotation {
-    DontTouch { signal: String },
+    DontTouch {
+        signal: String,
+    },
     Inline,
     Flatten,
     NoDedup,
-    DedupGroup { group: String },
-    Attribute { signal: String, value: String },
+    DedupGroup {
+        group: String,
+    },
+    Attribute {
+        signal: String,
+        value: String,
+    },
+    /// A binding already specialized by the generator. Restore it on the
+    /// HW module and all instances after lowering.
+    Parameter {
+        name: String,
+        value: String,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -122,7 +135,11 @@ impl Domain {
 }
 
 impl Module {
-    fn emit_annotations(&self, top: &str, annotations: &mut Vec<serde_json::Value>) -> Result<()> {
+    pub(super) fn emit_annotations(
+        &self,
+        top: &str,
+        annotations: &mut Vec<serde_json::Value>,
+    ) -> Result<()> {
         let target = format!("~{top}|{}", self.name);
         if let Some(external) = &self.external {
             ident(&external.defname)?;
@@ -193,6 +210,19 @@ impl Module {
                 Attribute { signal, value } => {
                     json!({"class":"firrtl.AttributeAnnotation","target":format!("{target}>{}",ident(signal)?),"description":value})
                 }
+                Parameter { name, value } => {
+                    let integer = crate::common::integer(value)?;
+                    let negative = integer.sign() == num_bigint::Sign::Minus;
+                    let width = u32::try_from((integer.bits() + u64::from(negative)).max(1))
+                        .map_err(|_| "FIRRTL parameter too wide")?;
+                    let signed = if negative { "s" } else { "" };
+                    let packed = crate::common::wrap(integer, width)?;
+                    let description = format!(
+                        "circt_rb_param_v1_{signed}{width}_{packed:x}_{}",
+                        ident(name)?
+                    );
+                    json!({"class":"firrtl.AttributeAnnotation","target":target,"description":description})
+                }
             };
             annotations.push(entry);
         }
@@ -252,8 +282,11 @@ fn write_layers(
 }
 
 impl Circuit {
-    pub(super) fn preamble(&self, names: &HashSet<String>) -> Result<String> {
-        let mut annotations = vec![];
+    pub(super) fn preamble(
+        &self,
+        names: &HashSet<String>,
+        annotations: &[serde_json::Value],
+    ) -> Result<String> {
         let mut classes = IndexMap::new();
         let mut groups = IndexMap::new();
         let mut layers = IndexMap::new();
@@ -271,7 +304,6 @@ impl Circuit {
             }
         }
         for m in &self.modules {
-            m.emit_annotations(&self.top, &mut annotations)?;
             check_layers(&m.body, &layers, "")?;
             for domain in &m.domains {
                 let class = &domain.class_name;
@@ -303,16 +335,7 @@ impl Circuit {
                 }
             }
         }
-        let mut out = format!("FIRRTL version {FIRRTL_VERSION}\ncircuit {}:", self.top);
-        if !annotations.is_empty() {
-            write!(
-                out,
-                " %[{}]",
-                serde_json::to_string(&annotations).map_err(|e| e.to_string())?
-            )
-            .unwrap();
-        }
-        out.push('\n');
+        let mut out = header(&self.top, annotations)?;
         write_layers(&mut out, &layers, "", 2);
         for (group, keys) in groups {
             writeln!(out, "  option {group}:").unwrap();

@@ -9,6 +9,18 @@ const ANNOTATIONS: &str = "sv.attributes";
 
 impl Module<'_> {
     pub fn firrtl_attributes(self) -> Result<Vec<u8>> {
+        self.restore_firrtl_attributes()?.project(&[], false)
+    }
+
+    /// The pinned C API assembly printer omits HW port locations even
+    /// when operation debug info is enabled. Bytecode keeps both intact.
+    pub fn firrtl_attributes_bytecode(self) -> Result<Vec<u8>> {
+        let restored = self.restore_firrtl_attributes()?;
+        restored.verify("Invalid restored FIRRTL metadata")?;
+        Ok(restored.bytecode())
+    }
+
+    fn restore_firrtl_attributes(self) -> Result<Self> {
         let mut parameters = HashMap::new();
         let mut instances = Vec::new();
         let mut roms = Vec::new();
@@ -83,7 +95,7 @@ impl Module<'_> {
         for (wire, name) in roms {
             replace_rom(wire, &name)?;
         }
-        self.project(&[], false)
+        Ok(self)
     }
 }
 

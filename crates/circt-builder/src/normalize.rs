@@ -1,11 +1,16 @@
+//! Normalize the original expression arena to the ordered typed graph.
+//! No FIRRTL text is assembled here. Named signals may refer forward,
+//! so declarations precede expression lowering and ordered connections.
+use crate::common::Result;
+use crate::typed::{self, Action, Annotation, Field, Operation, Type};
 use crate::{packed, state::State, *};
 use indexmap::{IndexMap, IndexSet};
-use num_bigint::{BigInt, BigUint, Sign};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::fmt::Write as _;
 
-pub(crate) type Result<T> = std::result::Result<T, String>;
+pub(crate) fn uint(width: Width) -> Type {
+    Type::Uint { width: Some(width) }
+}
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -31,7 +36,7 @@ impl Interface {
             if key != &port.name || !valid_width(port.width) {
                 return Err(format!("Invalid interface port {}.{key}", self.name));
             }
-            port_reference(port)?;
+            validate_member(port)?;
         }
         for (output, input) in &self.buffers {
             if !matches!((self.ports.get(output), self.ports.get(input)),
@@ -63,22 +68,6 @@ impl Interface {
             ports,
         })
     }
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Annotation {
-    class: String,
-    target: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    description: Option<String>,
-}
-
-#[derive(Default)]
-pub(crate) struct Metadata {
-    pub annotations: Vec<Annotation>,
-    pub files: IndexSet<String>,
-    pub latches: Vec<String>,
 }
 
 fn sanitize(raw: &str) -> Result<String> {
@@ -120,33 +109,26 @@ pub(crate) fn check_names<'a>(names: impl Iterator<Item = &'a str>, kind: &str) 
     Ok(())
 }
 
-fn field(raw: &str) -> Result<String> {
-    if raw.is_empty()
-        || !raw
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '$'))
-    {
-        return Err(format!("Invalid FIRRTL bundle field {raw:?}"));
-    }
-    if raw == "flip" || raw.starts_with(|c: char| c.is_ascii_digit() || c == '$') {
-        Ok(format!("`{raw}`"))
-    } else {
-        Ok(raw.into())
-    }
-}
-
-fn port_reference(port: &Port) -> Result<String> {
+fn validate_member(port: &Port) -> Result<()> {
     match (&port.aggregate, &port.member) {
-        (Some(group), Some(Member::Index(i))) => Ok(format!("{}[{i}]", sanitize(group)?)),
-        (Some(group), Some(Member::Field(name))) => {
-            Ok(format!("{}.{}", sanitize(group)?, field(name)?))
+        (None, None) => (),
+        (Some(group), Some(member)) => {
+            sanitize(group)?;
+            match member {
+                Member::Index(index) => {
+                    u32::try_from(*index).map_err(|_| "Vector index too large")?;
+                }
+                Member::Field(name) => {
+                    typed::field_name(name)?;
+                }
+            }
         }
-        (None, None) => sanitize(&port.name),
-        _ => Err(format!("Invalid aggregate for {}", port.name)),
+        _ => return Err(format!("Invalid aggregate for {}", port.name)),
     }
+    Ok(())
 }
 
-fn aggregate_type(module: &str, name: &str, ports: &[&Port]) -> Result<String> {
+fn aggregate_type(module: &str, name: &str, ports: &[&Port]) -> Result<Type> {
     let first = ports[0];
     if matches!(first.member, Some(Member::Index(_))) {
         for (i, p) in ports.iter().enumerate() {
@@ -157,90 +139,73 @@ fn aggregate_type(module: &str, name: &str, ports: &[&Port]) -> Result<String> {
                 return Err(format!("Inconsistent FIRRTL vector {module}.{name}"));
             }
         }
-        return Ok(format!("UInt<{}>[{}]", first.width, ports.len()));
+        return Ok(Type::Vec {
+            length: u32::try_from(ports.len()).map_err(|_| "Vector too long")?,
+            element: Box::new(uint(first.width)),
+        });
     }
-    let mut fields = Vec::new();
+    let mut fields = Vec::with_capacity(ports.len());
     for p in ports {
-        let Some(Member::Field(raw)) = &p.member else {
+        let Some(Member::Field(field)) = &p.member else {
             return Err(format!("Inconsistent FIRRTL bundle {module}.{name}"));
         };
-        let flip = if first.direction == p.direction {
-            ""
-        } else {
-            "flip "
-        };
-        fields.push(format!("{flip}{}: UInt<{}>", field(raw)?, p.width));
+        fields.push(Field {
+            name: field.clone(),
+            ty: uint(p.width),
+            flip: first.direction != p.direction,
+        });
     }
-    Ok(format!("{{ {} }}", fields.join(", ")))
+    Ok(Type::Bundle { fields })
 }
 
-pub(crate) fn integer(value: &str) -> Result<BigInt> {
-    value
-        .parse::<BigInt>()
-        .map_err(|_| format!("Invalid FIRRTL integer {value:?}"))
-}
-
-pub(crate) fn wrap(value: BigInt, bits: Width) -> Result<BigUint> {
-    if !valid_width(bits) {
-        return Err(format!("Invalid FIRRTL literal width {bits}"));
-    }
-    if value.sign() != Sign::Minus && value.bits() <= bits as u64 {
-        return Ok(value.into_parts().1);
-    }
-    let mask = (BigInt::from(1u8) << bits) - 1u8;
-    Ok((value & mask).into_parts().1)
-}
-
-pub(crate) struct Emitter<'a> {
+pub(crate) struct Adapter<'a> {
     pub m: Module,
-    top: &'a str,
     pub definitions: &'a IndexMap<String, Interface>,
-    meta: &'a mut Metadata,
-    pub lines: String,
+    pub graph: typed::Module,
     names: HashMap<String, String>,
     reserved: HashSet<String>,
     suffixes: HashMap<String, u32>,
     pub widths: IndexMap<String, Width>,
-    ports: HashMap<String, String>,
+    ports: HashMap<String, Id>,
+    pub signals: HashMap<String, Id>,
     drivers: HashSet<String>,
     pub assigns: IndexMap<String, Id>,
     origins: HashMap<String, Origin>,
-    instances: Vec<String>,
+    instances: Vec<Id>,
     pub state: IndexMap<String, State>,
     pub read_clocks: HashMap<Id, String>,
-    pub read_data: HashMap<Id, String>,
-    pub read_wires: HashMap<Id, String>,
-    pub uses: Vec<usize>,
-    pub texts: Vec<Option<String>>,
-    pub expr_origins: HashMap<Id, Origin>,
+    pub read_data: HashMap<Id, Id>,
+    pub values: Vec<Option<Id>>,
 }
 
-impl<'a> Emitter<'a> {
-    pub fn new(
-        m: Module,
-        top: &'a str,
-        definitions: &'a IndexMap<String, Interface>,
-        meta: &'a mut Metadata,
-    ) -> Self {
-        // Specialization and CSE can combine an output expression with a
-        // subtree of another assignment. Give each result its own durable
-        // source location on the port as well as on the FIRRTL connect.
+impl<'a> Adapter<'a> {
+    pub fn new(m: Module, definitions: &'a IndexMap<String, Interface>) -> Self {
+        // Give each source assignment a durable location even if its
+        // expression is shared or folded during optimization.
         let origins = m
             .assigns
             .iter()
-            .filter_map(|a| Some((a.target.clone(), a.origin.clone()?)))
+            .filter_map(|a| {
+                Some((
+                    a.target.clone(),
+                    a.origin.clone().filter(typed::valid_origin)?,
+                ))
+            })
             .collect();
         Self {
+            graph: typed::Module {
+                name: m.name.clone(),
+                public: true,
+                ..Default::default()
+            },
             m,
-            top,
             definitions,
-            meta,
-            lines: String::new(),
             names: HashMap::new(),
             reserved: HashSet::new(),
             suffixes: HashMap::new(),
             widths: IndexMap::new(),
             ports: HashMap::new(),
+            signals: HashMap::new(),
             drivers: HashSet::new(),
             assigns: IndexMap::new(),
             origins,
@@ -248,26 +213,26 @@ impl<'a> Emitter<'a> {
             state: IndexMap::new(),
             read_clocks: HashMap::new(),
             read_data: HashMap::new(),
-            read_wires: HashMap::new(),
-            uses: Vec::new(),
-            texts: Vec::new(),
-            expr_origins: HashMap::new(),
+            values: Vec::new(),
         }
     }
 
-    pub fn emit(mut self, body: &mut String) -> Result<()> {
-        writeln!(&mut self.lines, "  public module {}:", self.m.name).unwrap();
-        let start = self.lines.len();
+    pub fn normalize(mut self, latches: &mut Vec<String>) -> Result<typed::Module> {
         self.declare_ports()?;
-        self.parameters()?;
+        for (name, value) in std::mem::take(&mut self.m.parameters) {
+            self.graph.annotations.push(Annotation::Parameter {
+                name: sanitize(&name)?,
+                value,
+            });
+        }
         self.validate_graph()?;
         self.prepare_drivers()?;
         self.m.size_operands()?;
         self.prepare_state()?;
-        self.prepare_assignments()?;
+        self.prepare_assignments(latches)?;
         packed::resolve(&mut self)?;
         let reads = self.index_values()?;
-        let storage = self.prepare_memories(reads)?;
+        let mut storage = self.prepare_memories(reads)?;
         self.declare_wires()?;
         self.declare_instances()?;
         self.declare_state()?;
@@ -275,12 +240,31 @@ impl<'a> Emitter<'a> {
         self.connect_instances()?;
         self.connect_wires()?;
         self.connect_state()?;
-        self.connect_memories(&storage)?;
-        if self.lines.len() == start {
-            self.lines.push_str("    skip\n");
-        }
-        body.push_str(&self.lines);
-        Ok(())
+        self.connect_memories(&mut storage)?;
+        Ok(self.graph)
+    }
+
+    pub fn item(&mut self, operation: Operation, loc: Option<Origin>) -> Id {
+        let id = self.graph.items.len();
+        self.graph.items.push(typed::Item {
+            operation,
+            loc: loc.filter(typed::valid_origin),
+        });
+        id
+    }
+
+    pub fn connect(&mut self, dst: Id, src: Id, loc: Option<Origin>) {
+        self.graph.body.push(typed::Statement {
+            loc: loc.filter(typed::valid_origin),
+            action: Action::Connect { dst, src },
+        });
+    }
+
+    pub fn raw_signal(&self, raw: &str) -> Result<Id> {
+        self.signals
+            .get(raw)
+            .copied()
+            .ok_or_else(|| format!("Unresolved signal {raw:?} in {}", self.m.name))
     }
 
     pub fn width(&self, name: &str) -> Result<Width> {
@@ -308,115 +292,84 @@ impl<'a> Emitter<'a> {
         Ok(id)
     }
 
-    pub fn loc(&mut self, origin: Option<&Origin>) -> String {
-        Self::emit_loc(self.meta, origin)
-    }
-
-    fn emit_loc(meta: &mut Metadata, origin: Option<&Origin>) -> String {
-        let Some((file, line)) = origin else {
-            return String::new();
-        };
-        if *line == 0
-            || file.is_empty()
-            || file
-                .chars()
-                .any(|c| c.is_control() || matches!(c, '[' | ']' | '\\'))
-        {
-            return String::new();
-        }
-        meta.files.insert(file.clone());
-        format!(" @[{file} {line}:1]")
-    }
-
-    pub fn preserve(&mut self, name: &str) -> String {
-        let target = format!("~{}|{}>{name}", self.top, self.m.name);
-        self.meta.annotations.push(Annotation {
-            class: "firrtl.transforms.DontTouchAnnotation".into(),
-            target: target.clone(),
-            description: None,
-        });
-        target
-    }
-
-    pub fn attribute(&mut self, name: Option<&str>, description: String) {
-        let target = match name {
-            Some(name) => self.preserve(name),
-            None => format!("~{}|{}", self.top, self.m.name),
-        };
-        self.meta.annotations.push(Annotation {
-            class: "firrtl.AttributeAnnotation".into(),
-            target,
-            description: Some(description),
+    pub fn preserve(&mut self, name: &str) {
+        self.graph.annotations.push(Annotation::DontTouch {
+            signal: name.into(),
         });
     }
 
-    pub fn preset(&mut self, name: &str, bits: u64, value: &BigUint) {
-        self.attribute(Some(name), format!("circt_rb_preset_v1_{bits}_{value:x}"));
+    pub fn attribute(&mut self, name: &str, value: String) {
+        self.preserve(name);
+        self.graph.annotations.push(Annotation::Attribute {
+            signal: name.into(),
+            value,
+        });
     }
 
-    fn parameters(&mut self) -> Result<()> {
-        for (name, raw) in std::mem::take(&mut self.m.parameters) {
-            let value = integer(&raw)?;
-            let neg = value.sign() == Sign::Minus;
-            let width: Width = (value.bits() + u64::from(neg))
-                .max(1)
-                .try_into()
-                .map_err(|_| "FIRRTL parameter too wide")?;
-            let signed = if neg { "s" } else { "" };
-            let packed = wrap(value, width)?;
-            self.attribute(
-                None,
-                format!(
-                    "circt_rb_param_v1_{signed}{width}_{packed:x}_{}",
-                    sanitize(&name)?
-                ),
-            );
-        }
-        Ok(())
+    fn member(&mut self, arg: Id, member: &Option<Member>) -> Result<Id> {
+        let op = match member {
+            Some(Member::Index(index)) => Operation::At {
+                arg,
+                index: u32::try_from(*index).map_err(|_| "Vector index too large")?,
+            },
+            Some(Member::Field(name)) => Operation::Field {
+                arg,
+                name: name.clone(),
+            },
+            None => return Ok(arg),
+        };
+        Ok(self.item(op, None))
     }
 
     fn declare_ports(&mut self) -> Result<()> {
+        let ports = std::mem::take(&mut self.m.ports);
         let mut groups = IndexMap::<&str, Vec<&Port>>::new();
-        for p in &self.m.ports {
+        for p in &ports {
+            validate_member(p)?;
             if let Some(g) = p.aggregate.as_deref() {
                 groups.entry(g).or_default().push(p);
             }
         }
-        for port in &self.m.ports {
+        let mut aggregate_ids = HashMap::new();
+        for port in &ports {
             let raw = &port.name;
-            let spelling = port_reference(port)?;
-            self.ports.insert(raw.clone(), spelling.clone());
-            self.names.insert(raw.clone(), spelling);
             self.widths.insert(raw.clone(), port.width);
             if port.direction == Direction::In {
                 self.drivers.insert(raw.clone());
             }
-            let (id, ty) = if let Some(group) = port.aggregate.as_deref() {
-                let members = &groups[group];
-                if members[0].name != *raw {
-                    continue;
+            let base = if let Some(id) = port.aggregate.as_ref().and_then(|g| aggregate_ids.get(g))
+            {
+                *id
+            } else {
+                let (name, ty) = match port.aggregate.as_deref() {
+                    Some(group) => (
+                        sanitize(group)?,
+                        aggregate_type(&self.m.name, group, &groups[group])?,
+                    ),
+                    None => (raw.clone(), uint(port.width)),
+                };
+                if !self.reserved.insert(name.clone()) {
+                    return Err(format!("Conflicting FIRRTL port {}.{name}", self.m.name));
                 }
-                (
-                    sanitize(group)?,
-                    aggregate_type(&self.m.name, group, members)?,
-                )
-            } else {
-                (raw.clone(), format!("UInt<{}>", port.width))
+                let loc = if port.direction == Direction::Out && port.aggregate.is_none() {
+                    self.origin(raw)
+                } else {
+                    None
+                };
+                let op = if port.direction == Direction::Out {
+                    Operation::Output { name, r#type: ty }
+                } else {
+                    Operation::Input { name, r#type: ty }
+                };
+                let id = self.item(op, loc);
+                if let Some(group) = &port.aggregate {
+                    aggregate_ids.insert(group.clone(), id);
+                }
+                id
             };
-            if !self.reserved.insert(id.clone()) {
-                return Err(format!("Conflicting FIRRTL port {}.{id}", self.m.name));
-            }
-            let dir = if port.direction == Direction::Out {
-                "output"
-            } else {
-                "input"
-            };
-            let loc = if port.direction == Direction::Out && port.aggregate.is_none() {
-                Self::emit_loc(self.meta, self.origins.get(raw))
-            } else {
-                String::new()
-            };
-            writeln!(&mut self.lines, "    {dir} {id}: {ty}{loc}").unwrap();
+            let signal = self.member(base, &port.member)?;
+            self.ports.insert(raw.clone(), signal);
+            self.signals.insert(raw.clone(), signal);
         }
         Ok(())
     }
@@ -471,7 +424,7 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
-    fn prepare_assignments(&mut self) -> Result<()> {
+    fn prepare_assignments(&mut self, latches: &mut Vec<String>) -> Result<()> {
         self.drivers.extend(self.state.keys().cloned());
         let mut groups = IndexMap::<String, Vec<Id>>::new();
         for assignment in std::mem::take(&mut self.m.assigns) {
@@ -493,7 +446,7 @@ impl<'a> Emitter<'a> {
             if (gate || matches!(self.m.exprs[value], Expr::Mux(..)))
                 && self.references(value, &target)
             {
-                self.meta.latches.push(format!("{}.{target}", self.m.name));
+                latches.push(format!("{}.{target}", self.m.name));
             }
             self.assigns.insert(target, id);
         }
@@ -511,14 +464,12 @@ impl<'a> Emitter<'a> {
                 let id = self.fresh(&raw)?;
                 self.names.insert(raw.clone(), id);
             }
-            let origin = self.origins.get(&raw).cloned();
-            let loc = self.loc(origin.as_ref());
-            writeln!(
-                &mut self.lines,
-                "    wire {}: UInt<{bits}>{loc}",
-                self.names[&raw]
-            )
-            .unwrap();
+            let op = Operation::Wire {
+                name: self.names[&raw].clone(),
+                r#type: uint(bits),
+            };
+            let signal = self.item(op, self.origin(&raw));
+            self.signals.insert(raw, signal);
         }
         for i in 0..self.state.len() {
             let raw = self.state.get_index(i).unwrap().0.clone();
@@ -535,54 +486,57 @@ impl<'a> Emitter<'a> {
 
     fn declare_instances(&mut self) -> Result<()> {
         for i in 0..self.m.instances.len() {
-            let id = self.fresh(&self.m.instances[i].name.clone())?;
-            writeln!(
-                &mut self.lines,
-                "    inst {id} of {}",
-                sanitize(&self.m.instances[i].module_name)?
-            )
-            .unwrap();
+            let name = self.fresh(&self.m.instances[i].name.clone())?;
+            let module = self.m.instances[i].module_name.clone();
+            let id = self.item(Operation::Instance { name, module }, None);
             self.instances.push(id);
         }
         Ok(())
     }
 
     fn connect_instances(&mut self) -> Result<()> {
-        // Detached here because resolving operands may introduce temporary
-        // nodes on the current module.
         for (instance, id) in std::mem::take(&mut self.m.instances)
             .into_iter()
             .zip(std::mem::take(&mut self.instances))
         {
             let child = &self.definitions[&instance.module_name];
+            let mut bases = HashMap::new();
             for port in child.ports.values() {
-                let pin = format!("{id}.{}", port_reference(port)?);
                 let binding = instance.connections.get(&port.name);
+                if port.direction == Direction::Out && binding.is_none() {
+                    continue;
+                }
+                let name = match &port.aggregate {
+                    Some(group) => sanitize(group)?,
+                    None => port.name.clone(),
+                };
+                let base = *bases
+                    .entry(name.clone())
+                    .or_insert_with(|| self.item(Operation::Field { arg: id, name }, None));
+                let pin = self.member(base, &port.member)?;
+                let is_clock = child.clocks.contains(&port.name);
                 if port.direction == Direction::Out {
                     if let Some(Binding::Signal(target)) = binding {
-                        let value = if child.clocks.contains(&port.name) {
-                            format!("asUInt({pin})")
+                        let value = if is_clock {
+                            self.prim("asUInt", vec![pin], vec![])
                         } else {
                             pin
                         };
-                        let rhs = crate::expr::resize(value, port.width, self.width(target)?)?;
-                        writeln!(&mut self.lines, "    connect {}, {rhs}", self.names[target])
-                            .unwrap();
+                        let rhs = self.resize(value, port.width, self.width(target)?)?;
+                        self.connect(self.raw_signal(target)?, rhs, None);
                     }
                 } else {
-                    let rhs = match binding {
-                        None => crate::expr::literal(
-                            port.default.as_deref().unwrap_or("0"),
-                            port.width,
-                        )?,
+                    let value = match binding {
+                        None => self.literal(port.default.as_deref().unwrap_or("0"), port.width)?,
                         Some(Binding::Signal(source)) => self.signal(source, port.width)?,
                         Some(Binding::Value(id)) => self.resized(*id, port.width)?,
                     };
-                    if child.clocks.contains(&port.name) {
-                        writeln!(&mut self.lines, "    connect {pin}, asClock({rhs})").unwrap();
+                    let rhs = if is_clock {
+                        self.prim("asClock", vec![value], vec![])
                     } else {
-                        writeln!(&mut self.lines, "    connect {pin}, {rhs}").unwrap();
-                    }
+                        value
+                    };
+                    self.connect(pin, rhs, None);
                 }
             }
         }
@@ -593,9 +547,10 @@ impl<'a> Emitter<'a> {
         for i in 0..self.widths.len() {
             let (raw, bits) = self.widths.get_index(i).unwrap();
             if self.state.contains_key(raw) {
-                if let Some(output) = self.ports.get(raw) {
-                    writeln!(&mut self.lines, "    connect {output}, {}", self.names[raw]).unwrap();
+                if let Some(&output) = self.ports.get(raw) {
+                    self.connect(output, self.raw_signal(raw)?, None);
                 }
+                continue;
             }
             if self.drivers.contains(raw) {
                 continue;
@@ -604,16 +559,9 @@ impl<'a> Emitter<'a> {
             let rhs = if let Some(id) = self.assigns.get(&raw) {
                 self.resized(*id, bits)?
             } else {
-                crate::expr::literal("0", bits)?
+                self.literal("0", bits)?
             };
-            let origin = self.origins.get(&raw).cloned();
-            let loc = self.loc(origin.as_ref());
-            writeln!(
-                &mut self.lines,
-                "    connect {}, {rhs}{loc}",
-                self.names[&raw]
-            )
-            .unwrap();
+            self.connect(self.raw_signal(&raw)?, rhs, self.origin(&raw));
         }
         Ok(())
     }

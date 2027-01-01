@@ -1,4 +1,4 @@
-use super::{bytes, string, sys, Context, Module, Result};
+use super::{bytes, ir::Op, string, sys, Context, Module, Result};
 
 /// Managers own their attached C passes. Options are scoped to one invocation.
 struct Manager(sys::MlirPassManager);
@@ -58,17 +58,26 @@ impl Module<'_> {
             sys::circtFirtoolOptionsSetBuildMode(options.0, sys::CIRCT_FIRTOOL_BUILD_MODE_DEFAULT);
             sys::circtFirtoolOptionsSetPreserveAggregate(
                 options.0,
-                if scalar {
-                    sys::CIRCT_FIRTOOL_PRESERVE_AGGREGATE_MODE_NONE
-                } else {
-                    sys::CIRCT_FIRTOOL_PRESERVE_AGGREGATE_MODE_ONE_DIM_VEC
-                },
+                sys::CIRCT_FIRTOOL_PRESERVE_AGGREGATE_MODE_ONE_DIM_VEC,
             );
             sys::circtFirtoolOptionsSetPreserveValues(
                 options.0,
                 sys::CIRCT_FIRTOOL_PRESERVE_VALUES_MODE_NAMED,
             );
             if scalar {
+                // Scalarize module boundaries, not internal storage. Splitting
+                // a ROM or a preset register duplicates the whole image on
+                // each word and loses its width and indexing semantics.
+                let convention =
+                    sys::firrtlAttrGetConvention(self.context.0, sys::FIRRTL_CONVENTION_SCALARIZED);
+                for op in Op::wrap(first).operations() {
+                    if matches!(
+                        op.kind(),
+                        "firrtl.module" | "firrtl.extmodule" | "firrtl.intmodule"
+                    ) {
+                        op.set_attr("convention", convention);
+                    }
+                }
                 // FIRRTL 7 permits partial domain associations. Never erase
                 // them before checking the circuit, including public ports.
                 sys::circtFirtoolOptionsSetDomainMode(

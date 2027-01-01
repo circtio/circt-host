@@ -1,6 +1,6 @@
 //! Types are structural. A missing integer width requests FIRRTL inference.
 //! A zero-width UInt is distinct from a missing width.
-use super::{ident, Result};
+use super::{field_name, Result};
 use crate::MAX_WIDTH;
 use num_bigint::Sign;
 use serde::{Deserialize, Serialize};
@@ -88,8 +88,8 @@ impl Type {
                 let mut names = HashSet::new();
                 let mut parts = vec![];
                 for field in fields {
-                    let name = ident(&field.name)?;
-                    if !names.insert(name) {
+                    let name = field_name(&field.name)?;
+                    if !names.insert(&field.name) {
                         return Err(format!("Duplicate field {name}"));
                     }
                     parts.push(format!(
@@ -105,13 +105,21 @@ impl Type {
 
     pub(super) fn literal(&self, raw: &str) -> Result<String> {
         let ty = self.render()?;
-        let value = crate::emit::integer(raw)?;
         let (signed, width) = match self {
             Self::Uint { width } => (false, *width),
             Self::Sint { width } => (true, *width),
             Self::Bool => (false, Some(1)),
             _ => return Err(format!("Not an integer type: {ty}")),
         };
+        if !signed {
+            if let Ok(word) = raw.parse::<u64>() {
+                if width.is_some_and(|bits| bits < 64 && word >= (1_u64 << bits)) {
+                    return Err(format!("Literal {word} does not fit {ty}"));
+                }
+                return Ok(format!("{ty}({word})"));
+            }
+        }
+        let value = crate::common::integer(raw)?;
         let negative = value.sign() == Sign::Minus;
         let magnitude = if negative {
             (!&value).bits()

@@ -1,12 +1,12 @@
 //! A process computes all next values from the same old state. Missing
 //! conditional assignments retain a previous assignment in that process,
 //! or the old signal if the process has not written it yet.
-use crate::emit::{integer, wrap, Emitter, Result};
-use crate::expr::literal;
+use crate::common::{integer, wrap, Result};
+use crate::normalize::{uint, Adapter};
+use crate::typed::Operation;
 use crate::{Expr, Id, Origin, Process, ResetKind, Statement, Width};
 use indexmap::{IndexMap, IndexSet};
 use std::collections::{HashMap, HashSet};
-use std::fmt::Write;
 
 #[derive(Clone)]
 struct Reset {
@@ -26,7 +26,7 @@ pub(crate) struct State {
     preset: Option<String>,
 }
 
-impl Emitter<'_> {
+impl Adapter<'_> {
     pub fn prepare_state(&mut self) -> Result<()> {
         let mut presets = HashMap::new();
         for register in std::mem::take(&mut self.m.regs) {
@@ -180,8 +180,9 @@ impl Emitter<'_> {
         Ok(id)
     }
 
-    pub fn clock(&self, raw: &str) -> Result<String> {
-        Ok(format!("asClock({})", self.signal(raw, 1)?))
+    pub fn clock(&mut self, raw: &str) -> Result<Id> {
+        let bit = self.signal(raw, 1)?;
+        Ok(self.prim("asClock", vec![bit], vec![]))
     }
 
     // Controls can themselves be registers declared later. Walk those
@@ -203,8 +204,11 @@ impl Emitter<'_> {
                 if !exit {
                     if !active.insert(name.clone()) {
                         if !forward.contains_key(&name) {
-                            let wire = self.fresh(&format!("_{name}_ctrl"))?;
-                            writeln!(&mut self.lines, "    wire {wire}: UInt<1>").unwrap();
+                            let op = Operation::Wire {
+                                name: self.fresh(&format!("_{name}_ctrl"))?,
+                                r#type: uint(1),
+                            };
+                            let wire = self.item(op, None);
                             forward.insert(name, wire);
                         }
                     } else {
@@ -217,49 +221,57 @@ impl Emitter<'_> {
                     continue;
                 }
                 let state = state.clone();
-                let control = |raw: &str| -> Result<String> {
+                let control = |adapter: &mut Self, raw: &str| -> Result<Id> {
                     if active.contains(raw) {
                         forward
                             .get(raw)
-                            .cloned()
+                            .copied()
                             .ok_or_else(|| format!("Missing forward control for {raw}"))
                     } else {
-                        self.signal(raw, 1)
+                        adapter.signal(raw, 1)
                     }
                 };
                 let reg = self.name(&name)?.to_owned();
                 let bits = state.width;
-                let declaration =
-                    format!("{reg}: UInt<{bits}>, asClock({})", control(&state.clock)?);
-                let line = if let Some(reset) = &state.reset {
-                    let mut guard = control(&reset.name)?;
+                let clock = control(self, &state.clock)?;
+                let clock = self.prim("asClock", vec![clock], vec![]);
+                let (reset, init) = if let Some(reset) = &state.reset {
+                    let mut guard = control(self, &reset.name)?;
                     if reset.active_low {
-                        guard = format!("not({guard})");
+                        guard = self.prim("not", vec![guard], vec![]);
                     }
                     if reset.kind == ResetKind::Async {
-                        guard = format!("asAsyncReset({guard})");
+                        guard = self.prim("asAsyncReset", vec![guard], vec![]);
                     }
-                    format!(
-                        "regreset {declaration}, {guard}, {}",
-                        literal(&reset.value, bits)?
-                    )
+                    (Some(guard), Some(self.literal(&reset.value, bits)?))
                 } else {
-                    format!("reg {declaration}")
+                    (None, None)
                 };
-                let loc = self.loc(state.origin.as_ref());
-                writeln!(&mut self.lines, "    {line}{loc}").unwrap();
-                if let Some(preset) = &state.preset {
-                    self.preset(&reg, bits as u64, &wrap(integer(preset)?, bits)?);
+                let preset = if let Some(preset) = &state.preset {
+                    Some(vec![wrap(integer(preset)?, bits)?.to_string()])
                 } else {
                     self.preserve(&reg);
-                }
+                    None
+                };
+                let id = self.item(
+                    Operation::Reg {
+                        name: reg,
+                        r#type: uint(bits),
+                        clock,
+                        reset,
+                        init,
+                        preset,
+                    },
+                    state.origin,
+                );
+                self.signals.insert(name.clone(), id);
                 active.remove(&name);
                 done.insert(name);
             }
         }
         for (name, id) in forward {
             let data = self.signal(&name, 1)?;
-            writeln!(&mut self.lines, "    connect {id}, {data}").unwrap();
+            self.connect(id, data, None);
         }
         Ok(())
     }
@@ -267,9 +279,7 @@ impl Emitter<'_> {
     pub fn connect_state(&mut self) -> Result<()> {
         for (target, state) in std::mem::take(&mut self.state) {
             let data = self.resized(state.value, state.width)?;
-            let loc = self.loc(state.origin.as_ref());
-            let reg = self.name(&target)?.to_owned();
-            writeln!(&mut self.lines, "    connect {reg}, {data}{loc}").unwrap();
+            self.connect(self.raw_signal(&target)?, data, state.origin);
         }
         Ok(())
     }

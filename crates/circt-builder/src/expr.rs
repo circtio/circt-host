@@ -1,28 +1,16 @@
 //! Normalize legacy fixed-width operations into the shared typed construction DAG.
 //! The adapter chooses explicit casts and truncations for the legacy arithmetic
 //! rules. Naming and materialization of common subexpressions belong to the writer.
-use crate::common::{integer, wrap, Result};
+use crate::common::{integer, unsigned, Result};
 use crate::normalize::{uint, Adapter};
 use crate::typed::Operation;
-use crate::{valid_width, Binding, Expr, Id, Width};
+use crate::{Binding, Expr, Id, Width};
 use num_bigint::Sign;
 use std::collections::HashSet;
 
 impl Adapter<'_> {
     pub fn literal(&mut self, value: &str, width: Width) -> Result<Id> {
-        if !valid_width(width) {
-            return Err(format!("Invalid FIRRTL literal width {width}"));
-        }
-        let value = if let Ok(n) = value.parse::<u64>() {
-            (if width >= 64 {
-                n
-            } else {
-                n & ((1u64 << width) - 1)
-            })
-            .to_string()
-        } else {
-            wrap(integer(value)?, width)?.to_string()
-        };
+        let value = unsigned(value, width)?;
         Ok(self.item(
             Operation::Literal {
                 r#type: uint(width),

@@ -72,7 +72,7 @@ impl Property {
     pub(super) fn value(&self) -> Result<String> {
         Ok(match self {
             Self::Expression { op, args } => op.render(args)?,
-            Self::Integer { value } => format!("Integer({})", crate::emit::integer(value)?),
+            Self::Integer { value } => format!("Integer({})", crate::common::integer(value)?),
             Self::Double { value } if value.is_finite() => format!("Double({value:?})"),
             Self::Double { .. } => return Err("Non-finite object property".into()),
             Self::String { value } => format!("String({})", quoted(value)?),
@@ -236,7 +236,7 @@ impl Property {
     fn integer(&self) -> Result<BigInt> {
         use PropertyOp::*;
         match self {
-            Self::Integer { value } => crate::emit::integer(value),
+            Self::Integer { value } => crate::common::integer(value),
             Self::Expression { op, args } if op.check(args)?.1 == "Integer" => {
                 let n = args[0].integer()?;
                 Ok(match op {

@@ -1,8 +1,8 @@
 //! Bind a new top around existing fixed hardware. Only the declarations
 //! are emitted here. Linking retains the original implementations verbatim.
-use crate::emit::{check_names, Interface};
+use crate::normalize::{check_names, uint, Interface};
+use crate::typed::{self, External, Item, Operation, Type};
 use crate::{assemble, Circuit, Direction, Emission, Module, Width};
-use std::fmt::Write;
 
 #[derive(Debug, Clone, Copy)]
 pub enum ExternalType {
@@ -27,37 +27,54 @@ pub fn emit_wrapper(
         declarations.iter().map(|(name, _)| name.as_str()),
         "dependency",
     )?;
-    let mut stubs = String::new();
+    let mut stubs = vec![];
     let mut interfaces = Vec::new();
     for (name, ports) in declarations {
-        let mut stub = Module::new(&name);
+        let mut pins = Module::new(&name);
         let mut clocks = std::collections::HashSet::new();
-        writeln!(stubs, "  extmodule {name}:").unwrap();
+        let mut stub = typed::Module {
+            name: name.clone(),
+            external: Some(External {
+                defname: name,
+                inline: None,
+                parameters: Default::default(),
+            }),
+            ..Default::default()
+        };
         for port in ports {
-            let dir = match port.direction {
-                Direction::In => "input",
-                Direction::Out => "output",
-            };
             let (width, ty) = match port.ty {
-                ExternalType::UInt(width) => (width, format!("UInt<{width}>")),
+                ExternalType::UInt(width) => (width, uint(width)),
                 ExternalType::Clock => {
                     clocks.insert(port.name.clone());
-                    (1, "Clock".to_string())
+                    (1, Type::Clock)
                 }
             };
-            writeln!(stubs, "    {dir} {}: {ty}", port.name).unwrap();
-            stub.port(port.name, port.direction, width);
+            pins.port(&port.name, port.direction, width);
+            let operation = match port.direction {
+                Direction::In => Operation::Input {
+                    name: port.name,
+                    r#type: ty,
+                },
+                Direction::Out => Operation::Output {
+                    name: port.name,
+                    r#type: ty,
+                },
+            };
+            stub.items.push(Item {
+                operation,
+                loc: None,
+            });
         }
-        writeln!(stubs, "    defname = {name}\n").unwrap();
-        let mut interface = Interface::new(&stub)?;
+        stubs.push(stub);
+        let mut interface = Interface::new(&pins)?;
         interface.clocks = clocks;
         interfaces.push(interface);
     }
     let top = module.name.clone();
-    let part = Circuit::new(&top, vec![module]).render(interfaces)?;
+    let part = Circuit::new(&top, vec![module]).render(interfaces, stubs)?;
     let header = assemble(&top, &part.interfaces, &part.annotations)?;
     Ok(Emission {
-        firrtl: header + &stubs + &part.body,
+        firrtl: header + &part.body,
         files: part.files,
         latches: part.latches,
     })

@@ -55,7 +55,7 @@ impl Type {
             "dshl" => (a.checked_add(1u32.checked_shl(b()?)? - 1)?, signed),
             "shl" => (a.checked_add(n()?)?, signed),
             "shr" => (a.saturating_sub(n()?).max(u32::from(signed)), signed),
-            "dshr" => (a, signed),
+            "dshr" | "dshlw" => (a, signed),
             "pad" => (a.max(n()?), signed),
             "head" => (n()?, false),
             "tail" => (a.checked_sub(n()?)?, false),
@@ -121,7 +121,7 @@ impl Operation {
         let at = |i: &Id| types.get(*i)?.as_ref();
         match self {
             Self::Literal { r#type, value } if r#type.width().is_none() => {
-                let n = crate::emit::integer(value).ok()?;
+                let n = crate::common::integer(value).ok()?;
                 let signed = matches!(r#type, Type::Sint { .. });
                 let w = if n.sign() == num_bigint::Sign::Minus {
                     (!n).bits()
@@ -229,12 +229,8 @@ fn drivers(body: &[Statement], edges: &mut Vec<(Id, Id)>) {
 }
 
 impl Module {
-    pub(super) fn infer(
-        &mut self,
-        interfaces: &mut HashMap<String, Type>,
-        public: bool,
-    ) -> Result<()> {
-        let mut types: Vec<Option<Type>> = Vec::new();
+    fn infer_types(&self, interfaces: &HashMap<String, Type>) -> Result<Vec<Option<Type>>> {
+        let mut types = Vec::with_capacity(self.items.len());
         let mut edges = vec![];
         for (i, item) in self.items.iter().enumerate() {
             types.push(item.operation.infer(&types, interfaces));
@@ -263,22 +259,47 @@ impl Module {
                 }
             }
         }
+        Ok(types)
+    }
+
+    pub(super) fn infer(
+        &mut self,
+        interfaces: &mut HashMap<String, Type>,
+        public: bool,
+    ) -> Result<()> {
+        // A fully sized graph needs no transient copy of the type of
+        // every intermediate or of each instance's complete port bundle.
+        let needs_inference = self
+            .items
+            .iter()
+            .filter_map(|i| i.operation.declared())
+            .any(|ty| ty.width().is_none());
+        let mut types = if needs_inference {
+            self.infer_types(interfaces)?
+        } else {
+            Vec::new()
+        };
         let mut fields = Vec::new();
         for (i, item) in self.items.iter_mut().enumerate() {
             let flip = matches!(item.operation, Operation::Input { .. });
             if let Operation::Output { name, r#type } | Operation::Input { name, r#type } =
                 &mut item.operation
             {
-                let ty = types[i].take().ok_or("Missing port type")?;
-                if public && ty.width().is_none() {
-                    return Err(format!(
-                        "{}.{}: unable to infer public port width",
-                        self.name, name
-                    ));
-                }
-                if ty.width().is_some() {
-                    *r#type = ty.clone();
-                }
+                let ty = if needs_inference {
+                    let ty = types[i].take().ok_or("Missing port type")?;
+                    if public && ty.width().is_none() {
+                        return Err(format!(
+                            "{}.{}: unable to infer public port width",
+                            self.name, name
+                        ));
+                    }
+                    if ty.width().is_some() {
+                        *r#type = ty.clone();
+                    }
+                    ty
+                } else {
+                    r#type.clone()
+                };
                 fields.push(Field {
                     name: name.clone(),
                     ty,

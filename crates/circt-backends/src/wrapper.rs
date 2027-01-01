@@ -103,9 +103,12 @@ impl Design {
         let mut input = Vec::with_capacity(original.len() + wrapper.len());
         input.extend_from_slice(original);
         input.extend_from_slice(&wrapper);
-        let linked = self
-            .tools()
-            .host("link-wrapper", &[original.len().to_string()], &input)?;
+        let code = self.tools().host(
+            "link-wrapper",
+            &[original.len().to_string(), "--emit-bytecode".to_string()],
+            &input,
+        )?;
+        let linked = self.tools().print_with_locations(&code)?;
         serde_json::to_vec(&Linked {
             construction: circt_builder::typed::FORMAT,
             linked: std::str::from_utf8(&linked).map_err(|_| "Invalid linked MLIR")?,

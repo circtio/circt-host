@@ -66,8 +66,12 @@ int main(int argc, char **argv) {
   assert(design);
   size_t len;
   if (circtio_result_status(design)) free(bytes(design, &len));
+  char *response = query(ctx, "build", batch, &len);
+  assert(strstr(response, "\"construction\":\"circt.construction.v2\""));
+  free(response);
   assert(circtio_release(ctx));
   char *source = query(design, "firrtl", "", &len);
+  assert(strstr(source, "FIRRTL version 7.0.0"));
   assert(strstr(source, "circuit Plus") && strstr(source, "add("));
   free(source);
   char *hw = query(design, "mlir", "", &len);

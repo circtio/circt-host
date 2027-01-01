@@ -9,14 +9,14 @@ mod presets;
 mod properties;
 mod types;
 
-use crate::{emit::Result, Emission, Id, Origin};
+use crate::{common::Result, Emission, Id, Origin};
 pub use extensions::{
     Annotation, Domain, External, Layer, LayerStyle, Parameter, TestKind, TestMarker, TestParam,
 };
 use indexmap::{IndexMap, IndexSet};
 pub use properties::{Metadata, Property, PropertyAssertion, PropertyOp};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 pub use types::{Field, Type};
 
 pub const FORMAT: &str = "circt.construction.v2";
@@ -36,7 +36,7 @@ pub struct Circuit {
     pub layers: Vec<Layer>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Module {
     pub name: String,
@@ -117,6 +117,7 @@ pub enum Operation {
         sync: bool,
         #[serde(default)]
         read_under_write: ReadUnderWrite,
+        #[serde(skip_serializing_if = "Option::is_none")]
         initial: Option<Vec<String>>,
     },
     Read {
@@ -150,6 +151,7 @@ pub enum Operation {
         clock: Id,
         reset: Option<Id>,
         init: Option<Id>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         preset: Option<Vec<String>>,
     },
     Instance {
@@ -278,27 +280,101 @@ fn quoted(text: &str) -> Result<String> {
 
 fn ident(name: &str) -> Result<&str> {
     if !name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-        || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        || !name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'$'))
     {
         return Err(format!("Invalid typed identifier {name:?}"));
     }
     Ok(name)
 }
 
-fn location(files: &mut IndexSet<String>, loc: &Option<Origin>) -> Result<String> {
-    let Some((path, line)) = loc else {
-        return Ok(String::new());
-    };
-    if *line == 0
-        || path.is_empty()
-        || path
+// FIRRTL permits more names in selectors than in declarations. Always
+// escape a digit-leading field or the flip keyword, on both sides of a dot.
+pub(crate) fn field_name(name: &str) -> Result<String> {
+    if name.is_empty()
+        || !name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'$'))
+    {
+        return Err(format!("Invalid FIRRTL bundle field {name:?}"));
+    }
+    if name == "flip" || name.starts_with(|c: char| c.is_ascii_digit() || c == '$') {
+        Ok(format!("`{name}`"))
+    } else {
+        Ok(name.to_string())
+    }
+}
+
+pub(crate) fn valid_origin((path, line): &Origin) -> bool {
+    *line != 0
+        && !path.is_empty()
+        && !path
             .chars()
             .any(|c| c.is_control() || matches!(c, '[' | ']' | '\\'))
-    {
+}
+
+fn location(files: &mut IndexSet<String>, loc: &Option<Origin>) -> Result<String> {
+    let Some(origin @ (path, line)) = loc else {
+        return Ok(String::new());
+    };
+    if !valid_origin(origin) {
         return Err(format!("Invalid source location {path:?}:{line}"));
     }
     files.insert(path.clone());
     Ok(format!(" @[{path} {line}:1]"))
+}
+
+pub(crate) fn header(top: &str, annotations: &[impl Serialize]) -> Result<String> {
+    let mut out = format!("FIRRTL version {FIRRTL_VERSION}\ncircuit {}:", ident(top)?);
+    if !annotations.is_empty() {
+        out.push_str(" %[");
+        out.push_str(&serde_json::to_string(annotations).map_err(|e| e.to_string())?);
+        out.push(']');
+    }
+    out.push('\n');
+    Ok(out)
+}
+
+/// The native circuit API and bounded construction batches use this same
+/// module pipeline. Only the interface, names and emitted result survive
+/// from one module to the next.
+pub(crate) struct Compilation<'a> {
+    top: &'a str,
+    names: HashSet<String>,
+    interfaces: HashMap<String, Type>,
+    pub body: String,
+    pub annotations: Vec<serde_json::Value>,
+    pub files: IndexSet<String>,
+}
+
+impl<'a> Compilation<'a> {
+    pub fn new(top: &'a str, names: HashSet<String>) -> Result<Self> {
+        ident(top)?;
+        Ok(Self {
+            top,
+            names,
+            interfaces: HashMap::new(),
+            body: String::new(),
+            annotations: Vec::new(),
+            files: IndexSet::new(),
+        })
+    }
+
+    pub fn module(&mut self, module: &mut Module) -> Result<()> {
+        if !self.body.is_empty() {
+            self.body.push('\n');
+        }
+        module.emit_annotations(self.top, &mut self.annotations)?;
+        module.resolve_properties(self.top)?;
+        module.infer(
+            &mut self.interfaces,
+            module.public || module.name == self.top,
+        )?;
+        module
+            .emit(self.top, &self.names, &mut self.body, &mut self.files)
+            .map_err(|e| format!("{}: {e}", module.name))
+    }
 }
 
 impl Circuit {
@@ -315,24 +391,25 @@ impl Circuit {
         if !names.contains(self.top.as_str()) {
             return Err(format!("Unknown top {}", self.top));
         }
-        let mut firrtl = self.preamble(&names)?;
-        let mut files = IndexSet::new();
-        let mut interfaces = std::collections::HashMap::new();
+        let mut compilation = Compilation::new(&self.top, names)?;
         for module in &mut self.modules {
-            module.resolve_properties(&self.top)?;
-            module.infer(&mut interfaces, module.public || module.name == self.top)?;
-            module
-                .emit(&self.top, &names, &mut firrtl, &mut files)
-                .map_err(|e| format!("{}: {e}", module.name))?;
+            compilation.module(module)?;
         }
+        let mut firrtl = self.preamble(&compilation.names, &compilation.annotations)?;
+        firrtl.push_str(&compilation.body);
         for module in &self.modules {
             for test in &module.tests {
-                test.emit(&module.name, &mut names, &mut firrtl, &mut files)?;
+                test.emit(
+                    &module.name,
+                    &mut compilation.names,
+                    &mut firrtl,
+                    &mut compilation.files,
+                )?;
             }
         }
         Ok(Emission {
             firrtl,
-            files: files.into_iter().collect(),
+            files: compilation.files.into_iter().collect(),
             latches: vec![],
         })
     }

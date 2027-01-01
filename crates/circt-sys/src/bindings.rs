@@ -660,6 +660,9 @@ unsafe extern "C" {
         numElements: u64,
     ) -> MlirType;
 }
+pub const FIRRTL_CONVENTION_INTERNAL: FIRRTLConvention = 0;
+pub const FIRRTL_CONVENTION_SCALARIZED: FIRRTLConvention = 1;
+pub type FIRRTLConvention = ::std::os::raw::c_uint;
 #[repr(C)]
 #[derive(Copy, Clone, Hash, PartialEq, Eq)]
 pub struct FIRRTLBundleField {
@@ -726,6 +729,10 @@ unsafe extern "C" {
         index: usize,
         field: *mut FIRRTLBundleField,
     ) -> bool;
+}
+unsafe extern "C" {
+    pub fn firrtlAttrGetConvention(ctx: MlirContext, convention: FIRRTLConvention)
+        -> MlirAttribute;
 }
 unsafe extern "C" {
     pub fn mlirGetDialectHandle__debug__() -> MlirDialectHandle;

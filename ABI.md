@@ -26,12 +26,17 @@ null pointer.
 
 `circtio_compile` takes one of three formats. `CIRCTIO_MLIR` accepts
 HW dialect assembly or bytecode. `CIRCTIO_FIRRTL` accepts the original
-FIRRTL text. `CIRCTIO_BUILDER` accepts a [complete typed batch](https://github.com/circtio/circt-contracts/blob/main/schemas/construction.schema.json).
+FIRRTL text, including existing 5.1 files. `CIRCTIO_BUILDER` accepts a
+[complete fixed-width batch](https://github.com/circtio/circt-contracts/blob/main/schemas/construction.schema.json).
 For an ordered request, include `"format": "circt.construction.v2"` and follow
-the [typed schema](https://github.com/circtio/circt-contracts/blob/codex/chisel-parity/schemas/construction-v2.schema.json).
-The two formats share the same ABI. A compatible context reports
+the [typed schema](https://github.com/circtio/circt-contracts/blob/main/schemas/construction-v2.schema.json).
+Both formats share the ABI, typed construction graph and FIRRTL 7.0.0
+writer. A compatible context reports
 `"typed": "circt.construction.v2"` and `"typed_export": true`.
-See [test/design.c](test/design.c) for a complete example.
+Each `build` response carries `"construction": "circt.construction.v2"`,
+including partial module groups and the final header. Clients can check
+this field to detect older libraries that still use a different writer
+for fixed-width batches. See [test/design.c](test/design.c) for a complete example.
 
 During elaboration, a frontend can call `circtio_infix_width` before
 creating a context to infer the width for an `infix` expression. For example,
@@ -58,7 +63,7 @@ bytecode, interface and hierarchy.
 | `version` | Empty | Pinned CIRCT release string |
 | `capabilities` | `{}` | Request protocol, release, verification, construction and import support |
 | `specialize` | [Child-first hierarchy](https://github.com/circtio/circt-contracts/blob/main/schemas/specialization.schema.json) | `names` array with stable module identities |
-| `build` | Construction batch | Annotated `firrtl`, source `files` and inferred `latches` |
+| `build` | Construction batch | `construction`, annotated `firrtl`, source `files` and inferred `latches` |
 | `typed.export` | `circuit` (v2), `target`, positive `bound` for BMC | `text`, `files`, `top`, or bounded results with per-test verdicts |
 | `check-tools` | UTF-8 `mlir`, `firrtl` or `builder` | Empty result on success. Optional when a client needs separate toolchain errors. |
 | `verify` | MLIR text or bytecode | Verified bytecode |
@@ -68,6 +73,7 @@ bytecode, interface and hierarchy.
 | Design operation | Input | Output |
 | --- | --- | --- |
 | `metadata` | Empty | Top, profile, fingerprint, hierarchy, ports and unresolved externals |
+| `top-instances` | Empty | Map from direct child instance names to module names |
 | `firrtl` | Empty | Original replay input, when supplied |
 | `mlir` or `bytecode` | Empty | Assembly or bytes |
 | `project` | Empty | Only the selected hierarchy |
@@ -75,6 +81,7 @@ bytecode, interface and hierarchy.
 | `source-map` | Optional `files` map of labels to digests | Version 1 source map |
 | `modules` | Optional `files` and `hints` | Local module views with checked names |
 | `flat` | Optional `prefix` | Flattened design view |
+| `wrap` | Wrapper `module` with imported instances | `construction` format, `linked` and `generated` MLIR, source `files` |
 | `synth` | Empty | Synthesized module |
 | `rtl.verilog` | Optional `extra_args` array | SystemVerilog text |
 | `rtl.arcilator-input` | Empty | Prepared MLIR for Arcilator |

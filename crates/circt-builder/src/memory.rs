@@ -1,12 +1,12 @@
 //! A clocked read is a register sampling the old word. All asynchronous
 //! outputs are declared before computing any addresses or write data.
-use crate::emit::{integer, wrap, Emitter, Result};
-use crate::expr::{literal, resize};
+use crate::common::{integer, unsigned, wrap, Result};
+use crate::normalize::{uint, Adapter};
+use crate::typed::{self, Action, Operation, ReadUnderWrite, Type};
 use crate::{Expr, Id, Memory, Width, Write as WritePort};
 use indexmap::IndexMap;
 use num_bigint::BigUint;
 use num_traits::Zero;
-use std::fmt::Write;
 
 const SMALL_ROM: usize = 512;
 
@@ -18,21 +18,9 @@ pub(crate) struct Storage {
     image: Option<BigUint>,
 }
 
-fn port(kind: &str, index: usize, count: usize) -> String {
-    if count == 1 {
-        kind.to_owned()
-    } else {
-        let digits = (count - 1).to_string().len();
-        format!("{kind}{index:0digits$}")
-    }
-}
-
 impl Storage {
     fn rom(&self) -> bool {
         self.writes.is_empty()
-    }
-    fn vector(&self) -> bool {
-        self.rom() || self.image.is_some()
     }
     fn address_width(&self) -> Width {
         (usize::BITS - (self.memory.depth - 1).leading_zeros()).max(1)
@@ -41,12 +29,6 @@ impl Storage {
         width > self.address_width()
             || !self.memory.depth.is_power_of_two()
             || self.memory.depth == 1
-    }
-    fn reader(&self, i: usize) -> String {
-        format!("{}.{}", self.name, port("read", i, self.reads.len()))
-    }
-    fn writer(&self, i: usize) -> String {
-        format!("{}.{}", self.name, port("write", i, self.writes.len()))
     }
 }
 
@@ -81,7 +63,7 @@ fn initial_image(memory: &Memory) -> Result<Option<BigUint>> {
     Ok(Some(BigUint::new(limbs)))
 }
 
-impl Emitter<'_> {
+impl Adapter<'_> {
     pub fn prepare_memories(&mut self, read_ids: Vec<Id>) -> Result<Vec<Storage>> {
         let mut reads = IndexMap::<String, Vec<Id>>::new();
         for id in read_ids {
@@ -117,11 +99,20 @@ impl Emitter<'_> {
                 }
                 if zero {
                     for id in readers {
-                        self.read_data
-                            .insert(id, literal("0", self.m.exprs[id].width())?);
+                        let zero = self.literal("0", self.m.exprs[id].width())?;
+                        self.read_data.insert(id, zero);
                     }
                     continue;
                 }
+            }
+            let depth = u32::try_from(memory.depth)
+                .map_err(|_| format!("FIRRTL memory {key} is too deep"))?;
+            if (writers.is_empty() || !memory.initial_data.is_empty())
+                && u64::from(memory.width) * u64::from(depth) > u64::from(crate::MAX_WIDTH)
+            {
+                return Err(format!(
+                    "Memory image {key} is too wide for a packed preset"
+                ));
             }
             let name = self.fresh(key)?;
             let image = if writers.is_empty() {
@@ -158,105 +149,105 @@ impl Emitter<'_> {
         Ok(storage)
     }
 
+    // Allocate every read result first. This permits one memory's address
+    // or write data to reference a later memory without forward item IDs.
     pub fn declare_memories(&mut self, storage: &[Storage]) -> Result<()> {
         for s in storage {
-            let name = &s.name;
-            let width = s.memory.width;
-            let depth = s.memory.depth;
-            if s.rom() {
-                writeln!(&mut self.lines, "    wire {name}: UInt<{width}>[{depth}]").unwrap();
-                if depth > 1 {
-                    self.attribute(Some(name), format!("circt_rb_rom_v1_{name}"));
-                }
-                for i in 0..depth {
-                    let word = s.memory.initial_data.get(i).map_or("0", String::as_str);
-                    writeln!(
-                        &mut self.lines,
-                        "    connect {name}[{i}], {}",
-                        literal(word, width)?
-                    )
-                    .unwrap();
-                }
-            } else if let Some(image) = &s.image {
-                let clock = self.clock(&s.writes[0].clock)?;
-                writeln!(
-                    &mut self.lines,
-                    "    reg {name}: UInt<{width}>[{depth}], {clock}"
-                )
-                .unwrap();
-                let bits = (width as u64)
-                    .checked_mul(depth as u64)
-                    .ok_or("Memory preset is too wide")?;
-                self.preset(name, bits, image);
-            } else {
-                writeln!(&mut self.lines, "    mem {name}:").unwrap();
-                writeln!(&mut self.lines, "      data-type => UInt<{width}>").unwrap();
-                writeln!(&mut self.lines, "      depth => {depth}").unwrap();
-                writeln!(&mut self.lines, "      read-latency => 0").unwrap();
-                writeln!(&mut self.lines, "      write-latency => 1").unwrap();
-                for i in 0..s.reads.len() {
-                    writeln!(
-                        &mut self.lines,
-                        "      reader => {}",
-                        port("read", i, s.reads.len())
-                    )
-                    .unwrap();
-                }
-                for i in 0..s.writes.len() {
-                    writeln!(
-                        &mut self.lines,
-                        "      writer => {}",
-                        port("write", i, s.writes.len())
-                    )
-                    .unwrap();
-                }
-                self.lines.push_str("      read-under-write => old\n");
-            }
-            for (i, &id) in s.reads.iter().enumerate() {
-                let Expr::MemoryRead(bits, _, addr) = self.m.exprs[id] else {
-                    unreachable!()
-                };
-                let data = if s.vector() || s.check_bounds(self.m.exprs[addr].width()) {
-                    let wire = self.fresh(if s.rom() { "_rom_data" } else { "_ram_data" })?;
-                    writeln!(&mut self.lines, "    wire {wire}: UInt<{width}>").unwrap();
-                    self.read_wires.insert(id, wire.clone());
-                    wire
-                } else {
-                    format!("{}.data", s.reader(i))
-                };
-                self.read_data.insert(id, resize(data, width, bits)?);
+            for &id in &s.reads {
+                let name = self.fresh(if s.rom() { "_rom_data" } else { "_ram_data" })?;
+                let r#type = uint(self.m.exprs[id].width());
+                let wire = self.item(Operation::Wire { name, r#type }, None);
+                self.read_data.insert(id, wire);
             }
         }
         Ok(())
     }
 
+    fn bank(&mut self, s: &mut Storage) -> Result<Id> {
+        let name = s.name.clone();
+        let width = s.memory.width;
+        let depth = s.memory.depth as u32;
+        if let Some(image) = &s.image {
+            let r#type = Type::Vec {
+                length: depth,
+                element: Box::new(uint(width)),
+            };
+            // This image is one vector in the HW dialect. Preserve its
+            // compact little-endian metadata instead of a register per word.
+            let bits = u64::from(width) * u64::from(depth);
+            self.attribute(&name, format!("circt_rb_preset_v1_{bits}_{image:x}"));
+            let clock = self.clock(&s.writes[0].clock)?;
+            return Ok(self.item(
+                Operation::Reg {
+                    name,
+                    r#type,
+                    clock,
+                    reset: None,
+                    init: None,
+                    preset: None,
+                },
+                None,
+            ));
+        }
+        let initial = if s.rom() {
+            if depth > 1 {
+                self.attribute(&name, format!("circt_rb_rom_v1_{name}"));
+            }
+            let mut words = std::mem::take(&mut s.memory.initial_data);
+            words.truncate(depth as usize);
+            for word in &mut words {
+                *word = unsigned(word, width)?;
+            }
+            words.resize_with(depth as usize, || "0".to_owned());
+            Some(words)
+        } else {
+            None
+        };
+        Ok(self.item(
+            Operation::Memory {
+                name,
+                r#type: uint(width),
+                depth,
+                sync: false,
+                read_under_write: ReadUnderWrite::Old,
+                initial,
+            },
+            None,
+        ))
+    }
+
     // Compare the complete address before truncating, including excess
     // high bits on power-of-two memories. A failed guard suppresses writes
     // and returns zero on reads, including unused encodings of padded RAM.
-    fn address(&mut self, s: &Storage, id: Id) -> Result<(String, Option<String>)> {
+    fn address(&mut self, s: &Storage, id: Id) -> Result<(Id, Option<Id>)> {
         let bits = s.address_width();
         let original = self.m.exprs[id].width();
         let width = bits.max(original);
         let full = self.resized(id, width)?;
-        let addr = resize(full.clone(), width, bits)?;
+        let addr = self.resize(full, width, bits)?;
         if !s.check_bounds(original) {
             return Ok((addr, None));
         }
-        let valid = self.fresh("_addr_valid")?;
-        let depth = literal(&s.memory.depth.to_string(), width)?;
-        writeln!(&mut self.lines, "    node {valid} = lt({full}, {depth})").unwrap();
-        let zero = literal("0", bits)?;
+        let depth = self.literal(&s.memory.depth.to_string(), width)?;
+        let valid = self.prim("lt", vec![full, depth], vec![]);
+        let zero = self.literal("0", bits)?;
         let safe = if s.memory.depth == 1 {
             zero
         } else {
-            format!("mux({valid}, {addr}, {zero})")
+            self.prim("mux", vec![valid, addr, zero], vec![])
         };
         Ok((safe, Some(valid)))
     }
 
-    fn read_clock(&self, s: &Storage, id: Id, addr: Id) -> Result<String> {
-        if let Some(clk) = self.read_clocks.get(&id) {
-            return self.clock(clk);
+    fn read_clock(&mut self, s: &Storage, id: Id, addr: Id) -> Result<Id> {
+        if let Some(clk) = self.read_clocks.get(&id).cloned() {
+            return self.clock(&clk);
+        }
+        if s.rom() {
+            // Reads are combinational. The uniform typed read operation
+            // still needs a clock operand, so tie it low.
+            let zero = self.literal("0", 1)?;
+            return Ok(self.prim("asClock", vec![zero], vec![]));
         }
         let source = &self.m.exprs[addr];
         let matched = s.writes.iter().find(|write| {
@@ -267,53 +258,81 @@ impl Emitter<'_> {
         self.clock(&matched.unwrap_or(&s.writes[0]).clock)
     }
 
-    pub fn connect_memories(&mut self, storage: &[Storage]) -> Result<()> {
+    pub fn connect_memories(&mut self, storage: &mut [Storage]) -> Result<()> {
         for s in storage {
+            let memory = self.bank(s)?;
             let width = s.memory.width;
-            for (i, &id) in s.reads.iter().enumerate() {
-                let Expr::MemoryRead(_, _, source) = self.m.exprs[id] else {
+            for &id in &s.reads {
+                let Expr::MemoryRead(bits, _, source) = self.m.exprs[id] else {
                     unreachable!()
                 };
                 let (addr, valid) = self.address(s, source)?;
-                let mut data = if s.vector() {
-                    format!("{}[{addr}]", s.name)
+                let mut data = if s.image.is_some() {
+                    self.item(
+                        Operation::Index {
+                            arg: memory,
+                            by: addr,
+                        },
+                        None,
+                    )
                 } else {
-                    let pin = s.reader(i);
                     let clock = self.read_clock(s, id, source)?;
-                    writeln!(&mut self.lines, "    connect {pin}.clk, {clock}").unwrap();
-                    writeln!(&mut self.lines, "    connect {pin}.en, UInt<1>(1)").unwrap();
-                    writeln!(&mut self.lines, "    connect {pin}.addr, {addr}").unwrap();
-                    format!("{pin}.data")
+                    let enable = self.literal("1", 1)?;
+                    self.item(
+                        Operation::Read {
+                            memory,
+                            addr,
+                            enable,
+                            clock,
+                        },
+                        None,
+                    )
                 };
-                if let Some(wire) = self.read_wires.get(&id) {
-                    if let Some(valid) = valid {
-                        data = format!("mux({valid}, {data}, {})", literal("0", width)?);
-                    }
-                    writeln!(&mut self.lines, "    connect {wire}, {data}").unwrap();
+                if let Some(valid) = valid {
+                    let zero = self.literal("0", width)?;
+                    data = self.prim("mux", vec![valid, data, zero], vec![]);
                 }
+                let data = self.resize(data, width, bits)?;
+                self.connect(self.read_data[&id], data, None);
             }
-            for (i, write) in s.writes.iter().enumerate() {
+            for write in &s.writes {
                 let (addr, valid) = self.address(s, write.addr)?;
                 let data = self.resized(write.data, width)?;
                 let mut enable = self.resized(write.enable, 1)?;
                 if let Some(valid) = valid {
-                    enable = format!("and({valid}, {enable})");
+                    enable = self.prim("and", vec![valid, enable], vec![]);
                 }
-                if s.vector() {
-                    writeln!(
-                        &mut self.lines,
-                        "    when {enable}:\n      connect {}[{addr}], {data}",
-                        s.name
-                    )
-                    .unwrap();
+                if s.image.is_some() {
+                    let dst = self.item(
+                        Operation::Index {
+                            arg: memory,
+                            by: addr,
+                        },
+                        None,
+                    );
+                    self.graph.body.push(typed::Statement {
+                        loc: None,
+                        action: Action::When {
+                            cond: enable,
+                            then: vec![typed::Statement {
+                                loc: None,
+                                action: Action::Connect { dst, src: data },
+                            }],
+                            otherwise: vec![],
+                        },
+                    });
                 } else {
-                    let pin = s.writer(i);
                     let clock = self.clock(&write.clock)?;
-                    writeln!(&mut self.lines, "    connect {pin}.clk, {clock}").unwrap();
-                    writeln!(&mut self.lines, "    connect {pin}.en, {enable}").unwrap();
-                    writeln!(&mut self.lines, "    connect {pin}.addr, {addr}").unwrap();
-                    writeln!(&mut self.lines, "    connect {pin}.mask, UInt<1>(1)").unwrap();
-                    writeln!(&mut self.lines, "    connect {pin}.data, {data}").unwrap();
+                    self.item(
+                        Operation::Write {
+                            memory,
+                            addr,
+                            enable,
+                            clock,
+                            data,
+                        },
+                        None,
+                    );
                 }
             }
         }

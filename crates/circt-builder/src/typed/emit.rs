@@ -1,9 +1,10 @@
+mod inline;
 mod memory;
 use super::*;
 use std::fmt::Write;
 
 // Selector chains remain references, including when they are connection sinks.
-// Every computed value is materialized exactly once.
+// Shared results are materialized once, with a collision-safe symbol.
 #[derive(Clone)]
 struct Value {
     text: String,
@@ -11,16 +12,18 @@ struct Value {
 }
 
 #[derive(Default)]
-struct Scope {
+struct Scope<'a> {
     values: Vec<Value>,
     names: HashSet<String>,
-    banks: indexmap::IndexMap<Id, memory::Bank>,
+    reserved: HashSet<String>,
+    uses: inline::Uses,
+    banks: indexmap::IndexMap<Id, memory::Bank<'a>>,
     domains: HashSet<String>,
     associations: IndexMap<Id, Vec<String>>,
     split_inputs: IndexMap<String, String>,
 }
 
-impl Scope {
+impl<'a> Scope<'a> {
     fn get(&self, id: Id) -> Result<&Value> {
         self.values
             .get(id)
@@ -111,16 +114,29 @@ impl Scope {
         Ok(())
     }
 
-    fn primitive(&self, name: &str, args: &[Id], params: &[u32], signed: bool) -> Result<String> {
+    fn temporary(&mut self) -> String {
+        let mut symbol = format!("_circt_{}", self.values.len());
+        while self.reserved.contains(&symbol) || !self.names.insert(symbol.clone()) {
+            symbol.push('_');
+        }
+        symbol
+    }
+
+    fn primitive(
+        &mut self,
+        name: &str,
+        args: &[Id],
+        params: &[u32],
+        signed: bool,
+    ) -> Result<String> {
         let arity = match name {
             "asUInt" | "asSInt" | "asClock" | "asAsyncReset" | "cvt" | "neg" | "not" | "andr"
             | "orr" | "xorr" => (1, 0),
             "pad" | "tail" | "head" | "shl" | "shr" => (1, 1),
             "bits" => (1, 2),
             "add" | "sub" | "add_wrap" | "sub_wrap" | "mul" | "div" | "rem" | "lt" | "leq"
-            | "gt" | "geq" | "eq" | "neq" | "and" | "or" | "xor" | "cat" | "dshl" | "dshr" => {
-                (2, 0)
-            }
+            | "gt" | "geq" | "eq" | "neq" | "and" | "or" | "xor" | "cat" | "dshl" | "dshlw"
+            | "dshr" => (2, 0),
             "mux" => (3, 0),
             _ => return Err(format!("Unknown typed operation {name:?}")),
         };
@@ -134,11 +150,18 @@ impl Scope {
         {
             return Err(format!("Invalid {name} parameters {params:?}"));
         }
-        let mut operands = args
-            .iter()
-            .map(|id| self.source(*id))
-            .collect::<Result<Vec<_>>>()?
-            .join(", ");
+        let mut operands = String::new();
+        for (i, &id) in args.iter().enumerate() {
+            if i != 0 {
+                operands.push_str(", ");
+            }
+            operands.push_str(self.source(id)?);
+            // Retaining every intermediate of a long chain would keep
+            // hundreds of bytes per operation live until module end.
+            if self.uses.single(id) && !self.values[id].reference {
+                self.values[id].text = String::new();
+            }
+        }
         for v in params {
             write!(operands, ", {v}").unwrap();
         }
@@ -158,7 +181,7 @@ impl Scope {
 
     fn item(
         &mut self,
-        op: &Operation,
+        op: &'a Operation,
         modules: &HashSet<String>,
         out: &mut String,
         loc: &str,
@@ -198,8 +221,7 @@ impl Scope {
             }
             ReadProbe { arg } => {
                 reference = false;
-                let symbol = format!("_circt_{}", self.values.len());
-                self.declare(&symbol)?;
+                let symbol = self.temporary();
                 writeln!(out, "    node {symbol} = read({}){loc}", self.source(*arg)?).unwrap();
                 symbol
             }
@@ -227,8 +249,7 @@ impl Scope {
                 }
                 text.push(')');
                 if r#type.is_some() {
-                    let symbol = format!("_circt_{}", self.values.len());
-                    self.declare(&symbol)?;
+                    let symbol = self.temporary();
                     writeln!(out, "    node {symbol} = {text}{loc}").unwrap();
                     symbol
                 } else {
@@ -243,6 +264,7 @@ impl Scope {
                 let mut inner = Scope {
                     values: self.values.clone(),
                     names: self.names.clone(),
+                    reserved: inline::reserved(items),
                     ..Scope::default()
                 };
                 inner.values.push(Value {
@@ -282,8 +304,7 @@ impl Scope {
                 if domains.is_empty() || domains.iter().any(|d| !self.domains.contains(d)) {
                     return Err(format!("Expected declared domains, got {domains:?}"));
                 }
-                let symbol = format!("_circt_{}", self.values.len());
-                self.declare(&symbol)?;
+                let symbol = self.temporary();
                 writeln!(
                     out,
                     "    node {symbol} = unsafe_domain_cast({}, {}){loc}",
@@ -366,7 +387,7 @@ impl Scope {
             Field { arg, name } => {
                 let base = self.get(*arg)?;
                 reference = base.reference;
-                format!("{}.{}", base.text, ident(name)?)
+                format!("{}.{}", base.text, field_name(name)?)
             }
             At { arg, index } => {
                 let base = self.get(*arg)?;
@@ -390,12 +411,18 @@ impl Scope {
                 params,
                 signed,
             } => {
-                let symbol = format!("_circt_{}", self.values.len());
-                self.declare(&symbol)?;
                 reference = false;
                 let rhs = self.primitive(name, args, params, *signed)?;
-                writeln!(out, "    node {symbol} = {rhs}{loc}").unwrap();
-                symbol
+                if loc.is_empty()
+                    && rhs.len() <= inline::MAX_BYTES
+                    && self.uses.single(self.values.len())
+                {
+                    rhs
+                } else {
+                    let symbol = self.temporary();
+                    writeln!(out, "    node {symbol} = {rhs}{loc}").unwrap();
+                    symbol
+                }
             }
         };
         self.values.push(Value { text, reference });
@@ -592,7 +619,12 @@ impl Module {
             location(files, &self.loc)?
         )
         .unwrap();
-        let mut scope = Scope::default();
+        let mut scope = Scope {
+            values: Vec::with_capacity(self.items.len()),
+            reserved: inline::reserved(&self.items),
+            uses: inline::Uses::count(self),
+            ..Scope::default()
+        };
         let mut ports = String::new();
         let mut body = String::new();
         // FIRRTL requires a port's domain to be in scope when the port

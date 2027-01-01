@@ -58,10 +58,9 @@ pub(super) fn export(tools: &Toolchain, value: Value) -> Result<Value, String> {
         Target::SystemVerilog | Target::VerilogMlir | Target::ObjectModel
     ) && circuit.modules.iter().any(|m| dynamic_log(&m.body));
     let generated = circuit.emit()?;
-    // Writable image presets are stored as FIRRTL annotations, then
-    // materialized as seq.firreg attributes in the same worker used by
-    // compilation and replay. Apply this before any RTL or formal lowering.
-    let presets = generated.firrtl.contains("circt_rb_preset_v1_");
+    // Restore bindings, ROM images and power-on data in the same worker
+    // used by compilation and replay, before any RTL or formal lowering.
+    let metadata = generated.firrtl.contains("circt_rb_");
     let past = generated.firrtl.contains("intrinsic(circt_ltl_past");
     let format = match target {
         Target::Firrtl => "--parse-only",
@@ -71,14 +70,17 @@ pub(super) fn export(tools: &Toolchain, value: Value) -> Result<Value, String> {
         | Target::Formal
         | Target::Bmc
         | Target::VerilogMlir => "--ir-hw",
-        Target::SystemVerilog if presets || past => "--ir-hw",
+        Target::SystemVerilog if metadata || past => "--ir-hw",
         Target::SystemVerilog => "--verilog",
     };
     let mut flags = vec![
         "--format=fir",
         format,
         "--mlir-disable-threading",
-        "--preserve-aggregate=none",
+        "--preserve-aggregate=1d-vec",
+        "--scalarize-public-modules",
+        "--scalarize-internal-modules",
+        "--scalarize-ext-modules",
         "--domain-mode=infer-all",
         "--mlir-print-debuginfo",
         "--disable-all-randomization",
@@ -90,8 +92,8 @@ pub(super) fn export(tools: &Toolchain, value: Value) -> Result<Value, String> {
         flags.push("--disable-opt");
     }
     let mut output = run("firtool", &flags, &generated.firrtl)?;
-    if presets && format == "--ir-hw" {
-        let bytes = tools.host("firrtl-attributes", &[] as &[&str], output.as_bytes())?;
+    if metadata && format == "--ir-hw" {
+        let bytes = tools.restore_firrtl_attributes(output.as_bytes())?;
         let bytes = if matches!(
             target,
             Target::SystemVerilog | Target::VerilogMlir | Target::ObjectModel

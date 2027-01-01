@@ -1,27 +1,28 @@
 //! Typed hardware construction for native and foreign frontends.
 //! The result is canonical FIRRTL source, including all annotations needed
 //! to replay the same build with the original tools and latch policy.
-mod emit;
+mod common;
 mod expr;
 mod infix;
 mod memory;
 mod model;
+mod normalize;
 mod packed;
 mod specialize;
 mod state;
 pub mod typed;
 mod wrapper;
 
-use emit::{Annotation, Emitter, Interface, Metadata};
 use indexmap::IndexMap;
 pub use infix::infix_width;
 pub use model::*;
+use normalize::{Adapter, Interface};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 pub use specialize::{specialize, Hierarchy, Specialization};
 pub use wrapper::{emit_wrapper, ExternalPort, ExternalType};
 
-pub const FIRRTL_VERSION: &str = "5.1.0";
+pub use typed::FIRRTL_VERSION;
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -47,13 +48,34 @@ impl Circuit {
 
     pub fn emit(self) -> Result<Emission, String> {
         let top = self.top.clone();
-        let fragment = self.render(Vec::new())?;
+        let fragment = self.render(Vec::new(), Vec::new())?;
         let firrtl = assemble(&top, &fragment.interfaces, &fragment.annotations)? + &fragment.body;
         Ok(Emission {
             firrtl,
             files: fragment.files,
             latches: fragment.latches,
         })
+    }
+
+    /// Convert the original construction graph to ordinary v2 operations.
+    /// Keep latch labels alongside the graph for the compiler's checked
+    /// latch mode. Typed construction itself never opts into that mode.
+    pub fn into_typed(self) -> Result<(typed::Circuit, Vec<String>), String> {
+        let definitions = self.definitions(Vec::new())?;
+        if !definitions.contains_key(&self.top) {
+            return Err(format!("Unknown FIRRTL top {}", self.top));
+        }
+        let mut circuit = typed::Circuit {
+            format: typed::FORMAT.to_owned(),
+            top: self.top.clone(),
+            modules: Vec::with_capacity(self.modules.len()),
+            layers: vec![],
+        };
+        let latches = self.normalize(&definitions, |module| {
+            circuit.modules.push(module);
+            Ok(())
+        })?;
+        Ok((circuit, latches))
     }
 
     // Definitions may be supplied in any order. Resolve leaves first
@@ -101,8 +123,11 @@ impl Circuit {
         Ok(())
     }
 
-    fn render(self, dependencies: Vec<Interface>) -> Result<Fragment, String> {
-        emit::check_names(self.modules.iter().map(|m| m.name.as_str()), "module")?;
+    fn definitions(
+        &self,
+        dependencies: Vec<Interface>,
+    ) -> Result<IndexMap<String, Interface>, String> {
+        normalize::check_names(self.modules.iter().map(|m| m.name.as_str()), "module")?;
         let mut definitions = IndexMap::new();
         for iface in dependencies {
             iface.validate()?;
@@ -118,20 +143,40 @@ impl Circuit {
             definitions.insert(module.name.clone(), Interface::new(module)?);
         }
         self.check_hierarchy(&definitions, dep_count)?;
-        let mut meta = Metadata::default();
-        let mut body = String::new();
+        Ok(definitions)
+    }
+
+    fn normalize(
+        self,
+        definitions: &IndexMap<String, Interface>,
+        mut accept: impl FnMut(typed::Module) -> Result<(), String>,
+    ) -> Result<Vec<String>, String> {
+        let mut latches = vec![];
         for module in self.modules {
-            if !body.is_empty() {
-                body.push('\n');
-            }
-            Emitter::new(module, &self.top, &definitions, &mut meta).emit(&mut body)?;
+            accept(Adapter::new(module, definitions).normalize(&mut latches)?)?;
         }
+        Ok(latches)
+    }
+
+    fn render(
+        self,
+        dependencies: Vec<Interface>,
+        stubs: Vec<typed::Module>,
+    ) -> Result<Fragment, String> {
+        let dep_count = dependencies.len();
+        let definitions = self.definitions(dependencies)?;
+        let top = self.top.clone();
+        let mut compilation = typed::Compilation::new(&top, definitions.keys().cloned().collect())?;
+        for mut stub in stubs {
+            compilation.module(&mut stub)?;
+        }
+        let latches = self.normalize(&definitions, |mut module| compilation.module(&mut module))?;
         Ok(Fragment {
-            body,
+            body: compilation.body,
             interfaces: definitions.into_values().skip(dep_count).collect(),
-            annotations: meta.annotations,
-            latches: meta.latches,
-            files: meta.files.into_iter().collect(),
+            annotations: compilation.annotations,
+            latches,
+            files: compilation.files.into_iter().collect(),
         })
     }
 }
@@ -139,28 +184,21 @@ impl Circuit {
 fn assemble(
     top: &str,
     modules: &[Interface],
-    annotations: &[Annotation],
+    annotations: &[impl Serialize],
 ) -> Result<String, String> {
     let names = modules.iter().map(|m| m.name.as_str()).collect::<Vec<_>>();
-    emit::check_names(names.iter().copied(), "module")?;
+    normalize::check_names(names.iter().copied(), "module")?;
     if !names.contains(&top) {
         return Err(format!("Unknown FIRRTL top {top}"));
     }
-    let mut header = format!("FIRRTL version {FIRRTL_VERSION}\ncircuit {top}:");
-    if !annotations.is_empty() {
-        header.push_str("%[");
-        header.push_str(&serde_json::to_string(annotations).map_err(|e| e.to_string())?);
-        header.push(']');
-    }
-    header.push('\n');
-    Ok(header)
+    typed::header(top, annotations)
 }
 
 #[derive(Serialize)]
 struct Fragment {
     body: String,
     interfaces: Vec<Interface>,
-    annotations: Vec<Annotation>,
+    annotations: Vec<Value>,
     files: Vec<String>,
     latches: Vec<String>,
 }
@@ -188,9 +226,25 @@ struct Header {
     annotations: Vec<Annotation>,
 }
 
+// Only these annotation shapes cross the v1 fragment/header boundary.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Annotation {
+    class: String,
+    target: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+}
+
 /// Accept one language-neutral construction batch at the public C boundary.
 /// Most designs fit in a single request and return a complete circuit.
 pub fn build(payload: Value) -> Result<Value, String> {
+    let mut result = build_request(payload)?;
+    result["construction"] = Value::from(typed::FORMAT);
+    Ok(result)
+}
+
+fn build_request(payload: Value) -> Result<Value, String> {
     if payload.get("format").is_some() {
         let circuit: typed::Circuit = serde_json::from_value(payload)
             .map_err(|e| format!("Invalid typed construction: {e}"))?;
@@ -216,7 +270,7 @@ pub fn build(payload: Value) -> Result<Value, String> {
     }
     let circuit = Circuit::new(request.top, request.modules);
     let output = if request.fragment {
-        serde_json::to_value(circuit.render(request.dependencies)?)
+        serde_json::to_value(circuit.render(request.dependencies, Vec::new())?)
     } else {
         if !request.dependencies.is_empty() {
             return Err("Unexpected dependencies for a complete circuit".into());

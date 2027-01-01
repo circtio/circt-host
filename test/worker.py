@@ -111,6 +111,32 @@ for source in [counter, memory]:
         require(b'RHDL-CAPI-5', command(result, 'inspect'))
     require(b'hw.module', command(hw, 'project'))
 
+# Scalar ports on private modules must not split each internal storage
+# vector into separate registers carrying copies of the entire image.
+storage = b"""FIRRTL version 7.0.0
+circuit Use: %[[{"class":"firrtl.transforms.DontTouchAnnotation","target":"~Use|Leaf>words"},{"class":"firrtl.AttributeAnnotation","target":"~Use|Leaf>words","description":"circt_rb_preset_v1_10_41"}]]
+  module Leaf:
+    input clk: Clock
+    input data: UInt<5>[2]
+    output q: UInt<5>[2]
+    reg words: UInt<5>[2], clk
+    connect words, data
+    connect q, words
+  public module Use:
+    input clk: Clock
+    input data: UInt<5>[2]
+    output q: UInt<5>[2]
+    inst u of Leaf
+    connect u.clk, clk
+    connect u.data, data
+    connect q, u.q
+"""
+hw = projected(command(parse(storage), 'lower-firrtl', '--scalar-ports'))
+leaf_ports = next(line for line in hw.splitlines() if b'hw.module private @Leaf(' in line)
+require(b'in %data_0 : i5', leaf_ports)
+require(b'in %data_1 : i5', leaf_ports)
+require(b'preset 65', command(hw, 'firrtl-attributes'))
+
 # CIRCT 1.143 prints these field identifiers without MLIR quoting, even in
 # bytecode type records. The compiler accepts generic assembly for this case.
 fields = b"""FIRRTL version 5.1.0

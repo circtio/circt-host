@@ -25,16 +25,29 @@ fn typed_and_batched_apis_emit_the_same_canonical_firrtl() {
     module.connect("q", y).origin = Some(("pass.rb".into(), 12));
     let typed = Circuit::new("Pass", vec![module]).emit().unwrap();
     let batched = build(example()).unwrap();
+    assert_eq!(batched["construction"], circt_builder::typed::FORMAT);
     assert_eq!(typed.firrtl, batched["firrtl"]);
     assert_eq!(batched["files"], json!(["pass.rb"]));
     assert_eq!(
         typed.firrtl,
         concat!(
-            "FIRRTL version 5.1.0\ncircuit Pass:\n",
+            "FIRRTL version 7.0.0\ncircuit Pass:\n",
             "  public module Pass:\n    input a: UInt<8>\n    output q: UInt<8> @[pass.rb 12:1]\n",
             "    connect q, bits(add(a, UInt<8>(1)), 7, 0) @[pass.rb 12:1]\n"
         )
     );
+    let direct = build(json!({
+        "format":"circt.construction.v2", "top":"Pass",
+        "modules":[{"name":"Pass","items":[
+            {"op":"input","name":"a","type":{"kind":"uint","width":8}},
+            {"op":"output","name":"q","type":{"kind":"uint","width":8},"loc":["pass.rb",12]},
+            {"op":"literal","value":"1","type":{"kind":"uint","width":8}},
+            {"op":"prim","name":"add","args":[0,2]},
+            {"op":"prim","name":"bits","args":[3],"params":[7,0]}
+        ],"body":[{"op":"connect","dst":1,"src":4,"loc":["pass.rb",12]}]}]
+    }))
+    .unwrap();
+    assert_eq!(direct, batched);
 }
 
 #[test]
@@ -154,6 +167,7 @@ fn preserves_batch_order_and_validates_an_external_interface() {
     request["top"] = json!("Top");
     request["fragment"] = json!(true);
     let first = build(request).unwrap();
+    assert_eq!(first["construction"], circt_builder::typed::FORMAT);
     let mut parent = json!({
         "top":"Top", "fragment":true,
         "dependencies":first["interfaces"],
@@ -166,6 +180,10 @@ fn preserves_batch_order_and_validates_an_external_interface() {
         .contains("connect u.a, UInt<8>(0)"));
     assert_eq!(second["interfaces"][0]["name"], "Top");
     assert_eq!(second["interfaces"].as_array().unwrap().len(), 1);
+    let header =
+        build(json!({"top":"Top","header":{"names":["Pass","Top"],"annotations":[]}})).unwrap();
+    assert_eq!(header["construction"], circt_builder::typed::FORMAT);
+    assert_eq!(header["header"], "FIRRTL version 7.0.0\ncircuit Top:\n");
     parent["dependencies"][0]["ports"]["a"]["name"] = json!("corrupt");
     assert!(build(parent).unwrap_err().contains("interface"));
 }
@@ -249,7 +267,7 @@ fn shared_expression_validation_checks_all_roots_even_when_not_emitting() {
 }
 
 #[test]
-fn concatenate_many_operands_in_the_firrtl_5_subset() {
+fn concatenate_many_operands_with_a_balanced_tree() {
     let mut module = Module::new("Join");
     let mut parts = Vec::new();
     for pin in ["a", "b", "c", "d", "e"] {
@@ -260,6 +278,6 @@ fn concatenate_many_operands_in_the_firrtl_5_subset() {
     let join = module.expr(Expr::Concat(15, parts));
     module.connect("q", join);
     let text = Circuit::new("Join", vec![module]).emit().unwrap().firrtl;
-    assert!(text.starts_with("FIRRTL version 5.1.0"));
+    assert!(text.starts_with("FIRRTL version 7.0.0"));
     assert!(text.contains("cat(cat(a, b), cat(c, cat(d, e)))"), "{text}");
 }

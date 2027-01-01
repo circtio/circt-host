@@ -4,14 +4,14 @@
 //! different read-during-write policy.
 use super::*;
 
-pub(super) struct Bank {
+pub(super) struct Bank<'a> {
     name: String,
     ty: String,
     loc: String,
     depth: u32,
     sync: bool,
     mode: ReadUnderWrite,
-    image: Option<Vec<String>>,
+    image: Option<(&'a Type, &'a [String])>,
     reads: Vec<Port>,
     writes: Vec<Port>,
 }
@@ -24,16 +24,23 @@ struct Port {
     loc: String,
 }
 
-impl Bank {
+// CIRCT orders memory ports lexically. A fixed digit count keeps the
+// last-declared writer last even when indices grow past nine.
+fn port_name(prefix: &str, i: usize, count: usize) -> String {
+    let digits = (count - 1).to_string().len();
+    format!("{prefix}{i:0digits$}")
+}
+
+impl Bank<'_> {
     fn registered(&self) -> bool {
         self.sync && (self.image.is_some() || self.mode != ReadUnderWrite::Undefined)
     }
 }
 
-impl Scope {
+impl<'a> Scope<'a> {
     pub(super) fn memory_item(
         &mut self,
-        op: &Operation,
+        op: &'a Operation,
         out: &mut String,
         loc: &str,
     ) -> Result<String> {
@@ -47,7 +54,7 @@ impl Scope {
                 read_under_write,
                 initial,
             } => {
-                if *depth == 0 || (!sync && *read_under_write != ReadUnderWrite::Undefined) {
+                if *depth == 0 || (!sync && *read_under_write == ReadUnderWrite::New) {
                     return Err(format!(
                         "Invalid memory depth or read-under-write mode on {name}"
                     ));
@@ -62,12 +69,7 @@ impl Scope {
                     if words.len() != *depth as usize {
                         return Err(format!("Expected {depth} words for memory {name}"));
                     }
-                    let mut literals = Vec::with_capacity(words.len());
-                    for (index, word) in words.iter().enumerate() {
-                        self.declare(&image_cell(name, index))?;
-                        literals.push(r#type.literal(word)?);
-                    }
-                    Some(literals)
+                    Some((r#type, words.as_slice()))
                 } else {
                     None
                 };
@@ -120,8 +122,7 @@ impl Scope {
                         .push(port(data));
                     return Ok(String::new());
                 }
-                let symbol = format!("_circt_{id}");
-                self.declare(&symbol)?;
+                let symbol = self.temporary();
                 let bank = self
                     .banks
                     .get_mut(memory)
@@ -149,26 +150,50 @@ impl Scope {
             let latency = u8::from(bank.sync && !bank.registered());
             writeln!(out, "    mem {}:{}\n      data-type => {}\n      depth => {}\n      read-latency => {latency}\n      write-latency => 1", bank.name, bank.loc, bank.ty, bank.depth).unwrap();
             for i in 0..bank.reads.len() {
-                writeln!(out, "      reader => r{i}").unwrap();
+                writeln!(
+                    out,
+                    "      reader => {}",
+                    port_name("r", i, bank.reads.len())
+                )
+                .unwrap();
             }
             for i in 0..bank.writes.len() {
-                writeln!(out, "      writer => w{i}").unwrap();
+                writeln!(
+                    out,
+                    "      writer => {}",
+                    port_name("w", i, bank.writes.len())
+                )
+                .unwrap();
             }
-            writeln!(out, "      read-under-write => undefined").unwrap();
+            let mode = if bank.mode == ReadUnderWrite::Old {
+                "old"
+            } else {
+                "undefined"
+            };
+            writeln!(out, "      read-under-write => {mode}").unwrap();
         }
         Ok(())
     }
 
-    // Embed small images in FIRRTL so a saved circuit never relies on
+    // Stream images to FIRRTL so a saved circuit never relies on
     // a simulator's current directory or on a surviving $readmem file.
     // Read-only words are constants. Writable words are preset registers,
     // independent of run-time reset. Leave ordinary memories inferable.
-    fn emit_image(&self, bank: &Bank, literals: &[String], out: &mut String) -> Result<()> {
+    fn emit_image(
+        &self,
+        bank: &Bank,
+        element: &Type,
+        words: &[String],
+        out: &mut String,
+    ) -> Result<()> {
         let (name, ty, loc, depth) = (&bank.name, &bank.ty, &bank.loc, bank.depth);
         writeln!(out, "    wire {name}: {ty}[{depth}]{loc}").unwrap();
-        for (idx, literal) in literals.iter().enumerate() {
+        for (idx, word) in words.iter().enumerate() {
             if let Some(first) = bank.writes.first() {
                 let cell = image_cell(name, idx);
+                if self.names.contains(&cell) {
+                    return Err(format!("Duplicate hardware declaration {cell}"));
+                }
                 let clock = self.source(first.clock)?;
                 writeln!(out, "    reg {cell}: {ty}, {clock}{loc}").unwrap();
                 writeln!(out, "    connect {name}[{idx}], {cell}{loc}").unwrap();
@@ -187,6 +212,7 @@ impl Scope {
                     writeln!(out,"    when and({en}, eq({addr}, UInt({idx}))):{origin}\n      connect {cell}, {data}{origin}").unwrap();
                 }
             } else {
+                let literal = element.literal(word)?;
                 writeln!(out, "    connect {name}[{idx}], {literal}{loc}").unwrap();
             }
         }
@@ -195,12 +221,12 @@ impl Scope {
 
     pub(super) fn connect_banks(&self, out: &mut String) -> Result<()> {
         for bank in self.banks.values() {
-            if let Some(literals) = &bank.image {
-                self.emit_image(bank, literals, out)?;
+            if let Some((element, words)) = bank.image {
+                self.emit_image(bank, element, words, out)?;
             }
             for (prefix, ports) in [("r", &bank.reads), ("w", &bank.writes)] {
                 for (i, p) in ports.iter().enumerate() {
-                    let target = format!("{}.{prefix}{i}", bank.name);
+                    let target = format!("{}.{}", bank.name, port_name(prefix, i, ports.len()));
                     let loc = &p.loc;
                     let en = self.source(p.enable)?;
                     let addr = self.source(p.addr)?;

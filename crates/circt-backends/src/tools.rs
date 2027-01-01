@@ -275,12 +275,30 @@ impl Toolchain {
         Ok(code)
     }
 
+    pub fn restore_firrtl_attributes(&self, input: &[u8]) -> Result<Vec<u8>, String> {
+        let restored = self.host("firrtl-attributes", &["--emit-bytecode"], input)?;
+        self.print_with_locations(&restored)
+    }
+
+    /// Keep both operation and port locations across worker transformations.
+    /// The worker's ordinary text response lacks HW port locations.
+    pub(crate) fn print_with_locations(&self, bytecode: &[u8]) -> Result<Vec<u8>, String> {
+        if !bytecode.starts_with(BYTECODE) {
+            return Err("Expected bytecode from an updated circt-host worker".into());
+        }
+        self.opt(
+            bytecode,
+            &["--mlir-print-debuginfo", "--mlir-disable-threading"],
+        )
+    }
+
     pub fn lower(&self, source: &[u8], allow_latches: bool) -> Result<Vec<u8>, String> {
         let opt = Self::tool("circt-opt")?;
         let fir = Self::tool("firtool")?;
         // The pinned bundle type printer does not quote every legal field
         // name. Only the generic parser form lets us preserve those names
         // through FIRRTL dialect serialization. The worker repairs that syntax.
+        let typed = source.starts_with(b"FIRRTL version 7.");
         let escaped = source.contains(&b'$') || source.contains(&b'`');
         let format = if escaped {
             "--mlir-print-op-generic"
@@ -321,7 +339,7 @@ impl Toolchain {
             worker.arg("lower-firrtl");
             // The v7 typed format uses leaf-addressable interfaces at every
             // level. Preserve the v5 projection for existing circuit digests.
-            if source.starts_with(b"FIRRTL version 7.") {
+            if typed {
                 worker.arg("--scalar-ports");
             }
             let hw = Self::run(&mut worker, &parsed)
@@ -338,10 +356,15 @@ impl Toolchain {
             .windows(b"circt_rb_".len())
             .any(|chunk| chunk == b"circt_rb_")
         {
-            text = Self::run(
-                self.worker_at("circt-host", &opt)?.arg("firrtl-attributes"),
-                &text,
-            )?;
+            text = if typed {
+                self.restore_firrtl_attributes(&text)?
+            } else {
+                // Keep archived FIRRTL 5.1 inputs byte-for-byte replayable.
+                Self::run(
+                    self.worker_at("circt-host", &opt)?.arg("firrtl-attributes"),
+                    &text,
+                )?
+            };
         }
         if text.is_empty() {
             return Err("FIRRTL lowering produced no hardware".into());

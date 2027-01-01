@@ -101,6 +101,16 @@ impl Module<'_> {
     }
 
     pub fn link_wrapper(self, wrapper: Vec<u8>) -> Result<Vec<u8>> {
+        self.append_wrapper(wrapper)?.project(&[], false)
+    }
+
+    pub fn link_wrapper_bytecode(self, wrapper: Vec<u8>) -> Result<Vec<u8>> {
+        let linked = self.append_wrapper(wrapper)?;
+        linked.verify("Invalid linked wrapper")?;
+        Ok(linked.bytecode())
+    }
+
+    fn append_wrapper(self, wrapper: Vec<u8>) -> Result<Self> {
         let extra = self
             .context
             .parse(wrapper)
@@ -133,7 +143,7 @@ impl Module<'_> {
         unsafe {
             mlirBlockAppendOwnedOperation(mlirModuleGetBody(self.raw), mlirOperationClone(found.0))
         };
-        self.project(&[], false)
+        Ok(self)
     }
 }
 

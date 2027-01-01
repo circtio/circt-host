@@ -3,8 +3,9 @@
 Build typed hardware in Rust and emit replayable FIRRTL. A frontend supplies the
 elaborated module definitions, ports, operations, registers and memories. The
 builder validates the hierarchy, resolves bindings, sizes arithmetic and emits
-the circuit with its source locations. CIRCT lowers the resulting FIRRTL to HW,
-Comb and Seq.
+the circuit with its source locations. Both the fixed-width Rust API and the
+ordered v2 API produce typed operations and share one FIRRTL 7.0.0 writer.
+CIRCT lowers the resulting FIRRTL to HW, Comb and Seq.
 
 ## Run the byte adder
 
@@ -68,10 +69,17 @@ nine-bit values.
   returned `Emission` includes FIRRTL, referenced source filenames and latch
   labels. Attach a relative filename and line to an assignment's `origin`
   when the generator has source information.
-- Foreign callers can submit the same graph through the native `build`
-  operation in one batch. Large hierarchies can send children first and reuse
-  their returned interfaces. See [the API tests](tests/build.rs) for the
-  typed and batched forms of the same circuit.
+- To inspect the normalized graph before emission, call
+  `let (graph, latches) = circuit.into_typed()?;`. The returned
+  `typed::Circuit` can be serialized and replayed by a v2 client. Preserve
+  the separate latch labels if the original circuit used transparent holds.
+  A direct v2 request requires explicit state.
+- Foreign callers can submit either complete input through the native
+  `build` operation. Large fixed-width hierarchies can send children first
+  and reuse their interfaces. The writer consumes one normalized module at
+  a time. See [the API tests](tests/build.rs) for the Rust and batched forms
+  of the same circuit and [the conversion tests](tests/normalize.rs) for
+  replay, inferred latch labels and memory semantics.
 - Use `emit_wrapper` to declare the fixed integer and clock interfaces of an
   existing module. The native design's `wrap` operation derives these types
   from verified hardware and links the implementation.
@@ -89,16 +97,24 @@ last-connect priority. An optional location carries a path and line number.
 The arithmetic operations `add_wrap` and `sub_wrap` preserve the maximum
 operand width. `add` and `sub` keep the extra result bit. Omit a width to
 request inference. An explicit width of zero is valid for unsigned
-integers. The v2 emitter produces FIRRTL 7.0.0. The earlier construction
-format continues to emit FIRRTL 5.1.0.
+integers. Use `dshlw` for a dynamic left shift whose result keeps the
+width of its left operand. The writer names shared primitives and those
+with source locations. Long chains are split into bounded expressions.
 
 A `preset` is an ordered array of decimal strings, one per scalar leaf
 in declaration and vector-index order. Presets supply power-on values.
 A clocked or asynchronous reset still uses the register’s `init` value.
 A memory bank’s optional `initial` holds exactly one word per address.
 Use images for small tables. The compiler emits constant vectors for ROMs
-and individual registers for writable images. Banks without an image
-remain FIRRTL memories.
+and individual registers for writable images supplied to `Memory`.
+The fixed-width adapter preserves a packed RAM image as a single vector
+register with its original power-on metadata. Banks without an image
+remain FIRRTL memories. Port names preserve numeric write priority across
+ten or more writers.
+
+To retain a specialized integer binding through HW lowering, add a
+`parameter` annotation with the parameter's `name` and decimal string
+`value`. The compiler restores the binding on the module and its instances.
 
 Module `domains` declare a class, properties and the associated port or
 wire IDs. The compiler infers missing associations and rejects accidental

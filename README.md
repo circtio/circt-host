@@ -5,9 +5,11 @@ verified design, and choose a simulator. The [Ruby SDK](https://github.com/circt
 uses this library. A Rust or C client can use it independently.
 
 ~~~text
-      Rust builder or frontend construction batch
+  Fixed-width builders (v1)    Typed frontends (v2)
+                     |           |
+                   typed construction v2
                             |
-           FIRRTL 5.1.0 (v1) or 7.0.0 (v2) <---- FIRRTL / Chisel
+                     FIRRTL 7.0.0 <------------ FIRRTL / Chisel
                             |
                     pinned CIRCT passes
                             |
@@ -64,8 +66,11 @@ absolute UTF-8 path. Clients locate the library separately. The Ruby
 * Each frontend may run generators, record source spans and print source
   in its own language. The builder owns specialization, operand sizing,
   hierarchy checks, register and memory semantics and annotated FIRRTL
-  emission. Keep the exact emitted text to replay a build. Explicit
-  transparent latches use a separate checked lowering mode.
+  emission. Both construction APIs use the same typed operations and
+  FIRRTL writer. `Circuit::into_typed` exposes the normalized graph and
+  latch labels for inspection. Keep the exact emitted text to replay a
+  build. Existing FIRRTL 5.1 inputs remain supported. Explicit transparent
+  latches use a separate checked lowering mode.
 * Use `Design::build_model` with `interpreter`, `jit`, `compiler`,
   `arcilator` or `verilator`. The Rust engines consume an RHDP v1 plan.
   The RTL adapters compile a private copy and accept portable scalar
@@ -120,7 +125,10 @@ diagnostics and pass failures from the client runtime.
 
 The internal `RHDL-CAPI-5` records stay between the worker and Rust.
 `firrtl-attributes` restores specialized parameters, presets and named
-ROMs using typed operations. `verilog-presets` packs initialized array
+ROMs using typed operations. For FIRRTL 7, this pass and `link-wrapper`
+return verified bytecode to the host. The host prints it with `circt-opt`
+to preserve source locations on HW ports as well as operations.
+`verilog-presets` packs initialized array
 registers on a private copy so declaration initializers use constants at
 time zero. `arc-presets` also handles tied-high clocks on the Arcilator
 copy. The shared hardware model retains its original storage and clocks.

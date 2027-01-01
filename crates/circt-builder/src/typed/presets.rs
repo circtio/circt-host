@@ -20,7 +20,7 @@ impl Cell<'_> {
         };
         self.ty.literal(self.data)?;
         let signal = format!("{target}>{}", self.name);
-        let value = crate::emit::wrap(crate::emit::integer(self.data)?, bits)?;
+        let value = crate::common::wrap(crate::common::integer(self.data)?, bits)?;
         let description = format!("circt_rb_preset_v1_{bits}_{value:x}");
         annotations.push(json!({"class":"firrtl.transforms.DontTouchAnnotation","target":signal}));
         annotations.push(
@@ -56,7 +56,7 @@ fn leaves<'a>(
                     name,
                     &f.ty,
                     data,
-                    format!("{selector}.{}", ident(&f.name)?),
+                    format!("{selector}.{}", field_name(&f.name)?),
                     out,
                 )?;
             }
