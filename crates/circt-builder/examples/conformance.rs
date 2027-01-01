@@ -1,6 +1,6 @@
 //! Cross-check the typed Rust and language-neutral construction APIs against
 //! the published circt-conformance checkout supplied on the command line.
-use circt_builder::{build, specialize, Circuit, Hierarchy};
+use circt_builder::{build, specialize, typed, Circuit, Hierarchy};
 use serde::Deserialize;
 use serde_json::Value;
 use std::error::Error;
@@ -42,16 +42,23 @@ fn main() -> Result<(), Box<dyn Error>> {
     for case in corpus.cases {
         let circuit: Circuit = serde_json::from_value(case.request.clone())?;
         let name = circuit.top.clone();
-        let typed = circuit.emit()?;
+        let (graph, labels) = circuit.into_typed()?;
+        assert_eq!(graph.format, typed::FORMAT);
+        assert_eq!(labels, case.latches);
+        let direct = build(serde_json::to_value(&graph)?)?;
+        let typed = graph.emit()?;
         let batched = build(case.request)?;
         assert_eq!(
             typed.firrtl,
             fs::read_to_string(dir.join("construction").join(format!("{name}.fir")))?
         );
         assert_eq!(typed.files, case.files);
-        assert_eq!(typed.latches, case.latches);
-        assert_eq!(serde_json::to_value(&typed)?, batched);
-        println!("Verified {name} through Rust and the build request");
+        assert_eq!(batched["construction"], typed::FORMAT);
+        assert_eq!(direct, batched);
+        assert_eq!(batched["latches"], serde_json::to_value(case.latches)?);
+        assert_eq!(batched["files"], serde_json::to_value(case.files)?);
+        assert_eq!(batched["firrtl"], typed.firrtl);
+        println!("Verified {name} through the typed Rust API and both construction formats");
     }
     Ok(())
 }

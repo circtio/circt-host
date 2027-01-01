@@ -14,6 +14,7 @@ struct Request {
 
 #[derive(Serialize)]
 struct Linked<'a> {
+    construction: &'static str,
     linked: &'a str,
     generated: &'a str,
     files: Vec<String>,
@@ -106,6 +107,7 @@ impl Design {
             .tools()
             .host("link-wrapper", &[original.len().to_string()], &input)?;
         serde_json::to_vec(&Linked {
+            construction: circt_builder::typed::FORMAT,
             linked: std::str::from_utf8(&linked).map_err(|_| "Invalid linked MLIR")?,
             generated: std::str::from_utf8(&wrapper).map_err(|_| "Invalid wrapper MLIR")?,
             files: source.files,
