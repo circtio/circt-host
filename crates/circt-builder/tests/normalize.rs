@@ -197,6 +197,35 @@ fn recognized_latch_labels_stay_outside_the_typed_graph() {
 }
 
 #[test]
+fn a_case_without_keys_never_reads_its_selector() {
+    let mut module = Module::new("EmptyCase");
+    module.port("addr", Direction::In, 2);
+    module.port("q", Direction::Out, 4);
+    module.memories.push(circt_builder::Memory {
+        name: "bank".into(),
+        width: 4,
+        depth: 4,
+        initial_data: vec!["3".into(), "4".into(), "5".into(), "6".into()],
+    });
+    let addr = module.expr(Expr::Signal(2, "addr".into()));
+    let read = module.expr(Expr::MemoryRead(4, "bank".into(), addr));
+    let default = module.expr(Expr::Literal(4, "11".into()));
+    let from_read = module.expr(Expr::Case(4, read, vec![], Some(default)));
+    let mut result = read;
+    for _ in 0..16_000 {
+        result = module.expr(Expr::Case(4, result, vec![(vec![], read)], Some(from_read)));
+    }
+    module.connect("q", result);
+    let (graph, _) = Circuit::new("EmptyCase", vec![module])
+        .into_typed()
+        .unwrap();
+    assert_eq!(graph.modules[0].items.len(), 3);
+    let text = graph.emit().unwrap().firrtl;
+    assert!(!text.contains("bank"));
+    assert!(text.contains("connect q, UInt<4>(11)"));
+}
+
+#[test]
 fn shared_and_deep_expressions_are_bounded_without_using_the_call_stack() {
     let mut module = Module::new("Deep");
     module.port("d", Direction::In, 8);

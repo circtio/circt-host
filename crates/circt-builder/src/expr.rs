@@ -247,6 +247,11 @@ impl Adapter<'_> {
                 } else {
                     self.literal("0", w)?
                 };
+                // The dependency walk omits the selector if no key can
+                // use it. Evaluating it here would revive dead memory reads.
+                if arms.iter().all(|(keys, _)| keys.is_empty()) {
+                    return Ok(result);
+                }
                 let selector = self.value(sel)?;
                 let sw = self.m.exprs[sel].width();
                 for (keys, branch) in arms.into_iter().rev() {
