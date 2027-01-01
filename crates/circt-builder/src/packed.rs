@@ -1,7 +1,8 @@
 //! Whole-word feedback in packed wiring can hide independent bit ranges.
 //! Follow only direct aliases, concatenations, slices and resizing. Logic
 //! and state remain boundaries for the normal FIRRTL cycle checks.
-use crate::emit::{Emitter, Result};
+use crate::common::Result;
+use crate::normalize::Adapter;
 use crate::{Binding, Direction, Expr, Id, Module, Port, Width};
 use indexmap::IndexMap;
 use std::collections::HashSet;
@@ -37,7 +38,7 @@ pub fn buffer_outputs(module: &Module, ports: &IndexMap<String, Port>) -> IndexM
     result
 }
 
-fn buffer_links(e: &mut Emitter<'_>, wires: &mut IndexMap<String, Id>) {
+fn buffer_links(e: &mut Adapter<'_>, wires: &mut IndexMap<String, Id>) {
     let mut driven = HashSet::new();
     let mut links = IndexMap::new();
     for instance in &e.m.instances {
@@ -94,7 +95,7 @@ fn references(m: &Module, id: Id, wires: &IndexMap<String, Id>) -> HashSet<usize
     names
 }
 
-pub fn resolve(e: &mut Emitter<'_>) -> Result<()> {
+pub fn resolve(e: &mut Adapter<'_>) -> Result<()> {
     if !e.assigns.values().any(|i| {
         matches!(
             &e.m.exprs[*i],
@@ -147,7 +148,7 @@ enum Frame {
     Leave(Range),
 }
 
-fn expand(e: &mut Emitter<'_>, wires: &IndexMap<String, Id>, root: Id, width: Width) -> Result<Id> {
+fn expand(e: &mut Adapter<'_>, wires: &IndexMap<String, Id>, root: Id, width: Width) -> Result<Id> {
     let mut path = HashSet::new();
     let mut parts = Vec::new();
     let mut stack = vec![Frame::Visit(root, 0, width)];

@@ -1,55 +1,71 @@
-//! Shared expressions are walked in iterative postorder. Materialize a
-//! multiply-used result exactly once, and limit the size of inlined text.
-use crate::emit::{integer, wrap, Emitter, Result};
+//! Normalize legacy fixed-width operations into the shared typed construction DAG.
+//! The adapter chooses explicit casts and truncations for the legacy arithmetic
+//! rules. Naming and materialization of common subexpressions belong to the writer.
+use crate::common::{integer, wrap, Result};
+use crate::normalize::{uint, Adapter};
+use crate::typed::Operation;
 use crate::{valid_width, Binding, Expr, Id, Width};
 use num_bigint::Sign;
 use std::collections::HashSet;
-use std::fmt::Write;
 
-const INLINE_BYTES: usize = 512;
-
-// FIRRTL 5.1 supports only two operands per cat. A balanced tree keeps
-// large address decoders shallow and appends each input string just once.
-fn append_concat(out: &mut String, items: &[String]) {
-    if items.len() == 1 {
-        out.push_str(&items[0]);
-        return;
-    }
-    let (high, low) = items.split_at(items.len() / 2);
-    out.push_str("cat(");
-    append_concat(out, high);
-    out.push_str(", ");
-    append_concat(out, low);
-    out.push(')');
-}
-
-pub fn literal(value: &str, width: Width) -> Result<String> {
-    if !valid_width(width) {
-        return Err(format!("Invalid FIRRTL literal width {width}"));
-    }
-    if let Ok(n) = value.parse::<u64>() {
-        let n = if width >= 64 {
-            n
+impl Adapter<'_> {
+    pub fn literal(&mut self, value: &str, width: Width) -> Result<Id> {
+        if !valid_width(width) {
+            return Err(format!("Invalid FIRRTL literal width {width}"));
+        }
+        let value = if let Ok(n) = value.parse::<u64>() {
+            (if width >= 64 {
+                n
+            } else {
+                n & ((1u64 << width) - 1)
+            })
+            .to_string()
         } else {
-            n & ((1u64 << width) - 1)
+            wrap(integer(value)?, width)?.to_string()
         };
-        return Ok(format!("UInt<{width}>({n})"));
+        Ok(self.item(
+            Operation::Literal {
+                r#type: uint(width),
+                value,
+            },
+            None,
+        ))
     }
-    Ok(format!("UInt<{width}>({})", wrap(integer(value)?, width)?))
-}
 
-pub fn resize(value: String, from: Width, to: Width) -> Result<String> {
-    if from == 0 || to == 0 {
-        return Err(format!("Invalid FIRRTL width change {from} to {to}"));
+    pub fn prim(&mut self, name: &str, args: Vec<Id>, params: Vec<u32>) -> Id {
+        self.item(
+            Operation::Prim {
+                name: name.into(),
+                args,
+                params,
+                signed: false,
+            },
+            None,
+        )
     }
-    Ok(match from.cmp(&to) {
-        std::cmp::Ordering::Equal => value,
-        std::cmp::Ordering::Less => format!("pad({value}, {to})"),
-        std::cmp::Ordering::Greater => format!("bits({value}, {}, 0)", to - 1),
-    })
-}
 
-impl Emitter<'_> {
+    pub fn resize(&mut self, value: Id, from: Width, to: Width) -> Result<Id> {
+        if from == 0 || to == 0 {
+            return Err(format!("Invalid FIRRTL width change {from} to {to}"));
+        }
+        Ok(match from.cmp(&to) {
+            std::cmp::Ordering::Equal => value,
+            std::cmp::Ordering::Less => self.prim("pad", vec![value], vec![to]),
+            std::cmp::Ordering::Greater => self.prim("bits", vec![value], vec![to - 1, 0]),
+        })
+    }
+
+    // A balanced tree bounds expression depth even for very wide address decoders.
+    fn concat(&mut self, items: &[Id]) -> Id {
+        if items.len() == 1 {
+            return items[0];
+        }
+        let (high, low) = items.split_at(items.len() / 2);
+        let high = self.concat(high);
+        let low = self.concat(low);
+        self.prim("cat", vec![high, low], vec![])
+    }
+
     pub fn validate_graph(&self) -> Result<()> {
         self.m.validate_expressions()?;
         for expr in &self.m.exprs {
@@ -125,17 +141,13 @@ impl Emitter<'_> {
         }))
     }
 
+    // Find live reads before building the data and address connections. Memory
+    // ports must be declared before reads of their outputs can be normalized.
     pub fn index_values(&mut self) -> Result<Vec<Id>> {
         let count = self.m.exprs.len();
-        self.uses = vec![0; count];
-        self.texts = vec![None; count];
-        let mut roots = Vec::new();
-        for (target, id) in &self.assigns {
-            roots.push(*id);
-            if let Some(origin) = self.origin(target) {
-                self.expr_origins.insert(*id, origin);
-            }
-        }
+        self.values = vec![None; count];
+        let mut seen = vec![false; count];
+        let mut roots = self.assigns.values().copied().collect::<Vec<_>>();
         roots.extend(self.state.values().map(|s| s.value));
         for write in &self.m.write_ports {
             roots.extend([write.addr, write.data, write.enable]);
@@ -152,115 +164,83 @@ impl Emitter<'_> {
         for root in roots {
             stack.push(root);
             while let Some(id) = stack.pop() {
-                // Bitwise-complemented IDs are leave frames, always outside
-                // the range of a Vec. No stack recursion on deep decode logic.
+                // Complemented IDs are leave frames outside the range of a Vec.
                 if id >= count {
                     if matches!(self.m.exprs[!id], Expr::MemoryRead(..)) {
                         reads.push(!id);
                     }
-                    continue;
+                } else if !seen[id] {
+                    seen[id] = true;
+                    stack.push(!id);
+                    self.m.exprs[id].push_inputs(&mut stack);
                 }
-                if matches!(self.m.exprs[id], Expr::Literal(..) | Expr::Signal(..)) {
-                    continue;
-                }
-                self.uses[id] += 1;
-                if self.uses[id] > 1 {
-                    continue;
-                }
-                stack.push(!id);
-                self.m.exprs[id].push_inputs(&mut stack);
             }
         }
         Ok(reads)
     }
 
-    pub fn signal(&self, name: &str, width: Width) -> Result<String> {
-        resize(self.name(name)?.to_string(), self.width(name)?, width)
+    pub fn signal(&mut self, name: &str, width: Width) -> Result<Id> {
+        let value = self.raw_signal(name)?;
+        self.resize(value, self.width(name)?, width)
     }
 
-    fn bind(&mut self, id: Id, text: String) -> Result<String> {
-        let name = self.fresh("_expr")?;
-        let loc = if self.uses[id] == 1 {
-            let origin = self.expr_origins.get(&id).cloned();
-            self.loc(origin.as_ref())
-        } else {
-            String::new()
-        };
-        writeln!(&mut self.lines, "    node {name} = {text}{loc}").unwrap();
-        Ok(name)
-    }
-
-    fn value(&mut self, root: Id) -> Result<String> {
-        match &self.m.exprs[root] {
-            Expr::Signal(w, name) => return self.signal(name, *w),
-            Expr::Literal(w, n) => return literal(n, *w),
-            _ => (),
-        }
-        if let Some(text) = &self.texts[root] {
-            return Ok(text.clone());
+    // IDs in the source graph and the typed operations have separate numbering.
+    // Visit each input once in postorder without recursing on deep decode logic.
+    fn value(&mut self, root: Id) -> Result<Id> {
+        if let Some(value) = self.values[root] {
+            return Ok(value);
         }
         let mut stack = vec![root];
         while let Some(id) = stack.pop() {
-            if id >= self.m.exprs.len() {
+            if id >= self.values.len() {
                 let id = !id;
-                let mut text = self.render(id)?;
-                if self.uses[id] > 1 || text.len() > INLINE_BYTES {
-                    text = self.bind(id, text)?;
-                }
-                self.texts[id] = Some(text);
-            } else if self.texts[id].is_none()
-                && !matches!(self.m.exprs[id], Expr::Literal(..) | Expr::Signal(..))
-            {
+                self.values[id] = Some(self.lower_expr(id)?);
+            } else if self.values[id].is_none() {
                 stack.push(!id);
                 self.m.exprs[id].push_inputs(&mut stack);
             }
         }
-        Ok(self.texts[root].as_ref().unwrap().clone())
+        Ok(self.values[root].unwrap())
     }
 
-    pub fn resized(&mut self, id: Id, bits: Width) -> Result<String> {
-        resize(self.value(id)?, self.m.exprs[id].width(), bits)
+    pub fn resized(&mut self, id: Id, bits: Width) -> Result<Id> {
+        let value = self.value(id)?;
+        self.resize(value, self.m.exprs[id].width(), bits)
     }
 
-    fn render(&mut self, id: Id) -> Result<String> {
+    fn lower_expr(&mut self, id: Id) -> Result<Id> {
         use Expr::*;
         match self.m.exprs[id].clone() {
-            Signal(..) | Literal(..) | Infix(..) | AndInverter(..) => unreachable!(),
+            Signal(w, name) => self.signal(&name, w),
+            Literal(w, value) => self.literal(&value, w),
+            Infix(..) | AndInverter(..) => unreachable!(),
             Resize(w, arg) => self.resized(arg, w),
             Unary(w, op, x) => self.unary(w, &op, x),
             Binary(w, op, a, b) => self.binary(w, &op, a, b),
             Mux(w, c, a, b) => {
                 let mut condition = self.value(c)?;
-                if self.m.exprs[c].width() > 1 {
-                    condition = format!(
-                        "neq({condition}, {})",
-                        literal("0", self.m.exprs[c].width())?
-                    );
+                let cw = self.m.exprs[c].width();
+                if cw > 1 {
+                    let zero = self.literal("0", cw)?;
+                    condition = self.prim("neq", vec![condition, zero], vec![]);
                 }
-                Ok(format!(
-                    "mux({condition}, {}, {})",
-                    self.resized(a, w)?,
-                    self.resized(b, w)?
-                ))
+                let yes = self.resized(a, w)?;
+                let no = self.resized(b, w)?;
+                Ok(self.prim("mux", vec![condition, yes, no], vec![]))
             }
             Slice(w, arg, low) => {
                 let source = self.m.exprs[arg].width();
                 if low >= source {
-                    return literal("0", w);
+                    return self.literal("0", w);
                 }
                 let bits = w.min(source - low);
-                resize(
-                    format!("bits({}, {}, {low})", self.value(arg)?, low + bits - 1),
-                    bits,
-                    w,
-                )
+                let arg = self.value(arg)?;
+                let slice = self.prim("bits", vec![arg], vec![low + bits - 1, low]);
+                self.resize(slice, bits, w)
             }
             Concat(w, parts) => {
                 if parts.is_empty() {
-                    return literal("0", w);
-                }
-                if parts.len() == 1 {
-                    return self.resized(parts[0], w);
+                    return self.literal("0", w);
                 }
                 let mut total = 0u32;
                 let mut items = Vec::with_capacity(parts.len());
@@ -270,19 +250,15 @@ impl Emitter<'_> {
                         .ok_or("FIRRTL concatenation too wide")?;
                     items.push(self.value(part)?);
                 }
-                let mut expression = String::new();
-                append_concat(&mut expression, &items);
-                resize(expression, total, w)
+                let value = self.concat(&items);
+                self.resize(value, total, w)
             }
             Case(w, sel, arms, default) => {
-                let mut text = if let Some(id) = default {
+                let mut result = if let Some(id) = default {
                     self.resized(id, w)?
                 } else {
-                    literal("0", w)?
+                    self.literal("0", w)?
                 };
-                if arms.is_empty() {
-                    return Ok(text);
-                }
                 let selector = self.value(sel)?;
                 let sw = self.m.exprs[sel].width();
                 for (keys, branch) in arms.into_iter().rev() {
@@ -295,45 +271,51 @@ impl Emitter<'_> {
                         if n.sign() == Sign::Minus || n.bits() > sw as u64 {
                             continue;
                         }
-                        text =
-                            format!("mux(eq({selector}, {}), {arm}, {text})", literal(&key, sw)?);
-                        if text.len() > INLINE_BYTES {
-                            text = self.bind(id, text)?;
-                        }
+                        let key = self.literal(&key, sw)?;
+                        let match_key = self.prim("eq", vec![selector, key], vec![]);
+                        result = self.prim("mux", vec![match_key, arm, result], vec![]);
                     }
                 }
-                Ok(text)
+                Ok(result)
             }
             MemoryRead(_, name, _) => self
                 .read_data
                 .get(&id)
-                .cloned()
+                .copied()
                 .ok_or_else(|| format!("Undeclared FIRRTL memory {name}")),
         }
     }
 
-    fn unary(&mut self, w: Width, op: &str, x: Id) -> Result<String> {
+    fn unary(&mut self, w: Width, op: &str, x: Id) -> Result<Id> {
         match op {
-            "~" => Ok(format!("not({})", self.resized(x, w)?)),
-            "-" | "-@" => resize(
-                format!("sub({}, {})", literal("0", w)?, self.resized(x, w)?),
-                w + 1,
-                w,
-            ),
-            "!" => resize(format!("not(orr({}))", self.value(x)?), 1, w),
-            "reduce_and" | "reduce_or" | "reduce_xor" | "^" => {
+            "~" => {
+                let x = self.resized(x, w)?;
+                Ok(self.prim("not", vec![x], vec![]))
+            }
+            "-" | "-@" => {
+                let zero = self.literal("0", w)?;
+                let x = self.resized(x, w)?;
+                let diff = self.prim("sub", vec![zero, x], vec![]);
+                self.resize(diff, w + 1, w)
+            }
+            "!" | "reduce_and" | "reduce_or" | "reduce_xor" | "^" => {
                 let name = match op {
                     "reduce_and" => "andr",
-                    "reduce_or" => "orr",
+                    "!" | "reduce_or" => "orr",
                     _ => "xorr",
                 };
-                resize(format!("{name}({})", self.value(x)?), 1, w)
+                let x = self.value(x)?;
+                let mut result = self.prim(name, vec![x], vec![]);
+                if op == "!" {
+                    result = self.prim("not", vec![result], vec![]);
+                }
+                self.resize(result, 1, w)
             }
             _ => Err(format!("Unsupported FIRRTL unary operator {op:?}")),
         }
     }
 
-    fn binary(&mut self, w: Width, op: &str, a: Id, b: Id) -> Result<String> {
+    fn binary(&mut self, w: Width, op: &str, a: Id, b: Id) -> Result<Id> {
         let aw = self.m.exprs[a].width();
         let bw = self.m.exprs[b].width();
         let common = aw.max(bw);
@@ -354,16 +336,18 @@ impl Emitter<'_> {
                 let signed = op.starts_with('s')
                     || (matches!(op, "<" | "<=" | ">" | ">=")
                         && (negative_literal(a) || negative_literal(b)));
-                let expression = if signed {
-                    format!(
-                        "{name}(asSInt({}), asSInt({}))",
-                        self.value(a)?,
-                        self.resized(b, aw)?
-                    )
+                let lhs = self.value(a)?;
+                let args = if signed {
+                    let rhs = self.resized(b, aw)?;
+                    vec![
+                        self.prim("asSInt", vec![lhs], vec![]),
+                        self.prim("asSInt", vec![rhs], vec![]),
+                    ]
                 } else {
-                    format!("{name}({}, {})", self.value(a)?, self.value(b)?)
+                    vec![lhs, self.value(b)?]
                 };
-                resize(expression, 1, w)
+                let result = self.prim(name, args, vec![]);
+                self.resize(result, 1, w)
             }
             "&" | "|" | "^" | "+" | "*" => {
                 let (name, output) = match op {
@@ -373,19 +357,15 @@ impl Emitter<'_> {
                     "+" => ("add", common + 1),
                     _ => ("mul", aw + bw),
                 };
-                resize(
-                    format!("{name}({}, {})", self.value(a)?, self.value(b)?),
-                    output,
-                    w,
-                )
+                let args = vec![self.value(a)?, self.value(b)?];
+                let result = self.prim(name, args, vec![]);
+                self.resize(result, output, w)
             }
             "-" => {
                 let n = common.max(w - 1);
-                resize(
-                    format!("sub({}, {})", self.resized(a, n)?, self.resized(b, n)?),
-                    n + 1,
-                    w,
-                )
+                let args = vec![self.resized(a, n)?, self.resized(b, n)?];
+                let diff = self.prim("sub", args, vec![]);
+                self.resize(diff, n + 1, w)
             }
             "/" | "%" | "divs" | "mods" => {
                 let signed = matches!(op, "divs" | "mods");
@@ -394,21 +374,23 @@ impl Emitter<'_> {
                 let lhs = self.value(a)?;
                 let divisor = self.resized(b, if signed { aw } else { bw })?;
                 let (expr, width) = if signed {
+                    let lhs = self.prim("asSInt", vec![lhs], vec![]);
+                    let rhs = self.prim("asSInt", vec![divisor], vec![]);
+                    let result = self.prim(name, vec![lhs, rhs], vec![]);
                     (
-                        format!("asUInt({name}(asSInt({lhs}), asSInt({divisor})))"),
+                        self.prim("asUInt", vec![result], vec![]),
                         aw + u32::from(quotient),
                     )
                 } else {
                     (
-                        format!("{name}({lhs}, {divisor})"),
+                        self.prim(name, vec![lhs, divisor], vec![]),
                         if quotient { aw } else { aw.min(bw) },
                     )
                 };
-                let result = resize(expr, width, w)?;
-                Ok(format!(
-                    "mux(orr({divisor}), {result}, {})",
-                    literal("0", w)?
-                ))
+                let result = self.resize(expr, width, w)?;
+                let nonzero = self.prim("orr", vec![divisor], vec![]);
+                let zero = self.literal("0", w)?;
+                Ok(self.prim("mux", vec![nonzero, result, zero], vec![]))
             }
             "<<" | ">>" | ">>>" => {
                 let mut count = b;
@@ -424,23 +406,25 @@ impl Emitter<'_> {
                 if width > limit {
                     let bits = Width::BITS - limit.leading_zeros();
                     let bound = limit.to_string();
-                    let narrowed = resize(amount.clone(), width, bits)?;
-                    amount = format!(
-                        "mux(geq({amount}, {}), {}, {narrowed})",
-                        literal(&bound, width)?,
-                        literal(&bound, bits)?
-                    );
+                    let narrowed = self.resize(amount, width, bits)?;
+                    let full = self.literal(&bound, width)?;
+                    let short = self.literal(&bound, bits)?;
+                    let saturated = self.prim("geq", vec![amount, full], vec![]);
+                    amount = self.prim("mux", vec![saturated, short, narrowed], vec![]);
                 }
                 if op == "<<" {
-                    return Ok(format!("dshlw({}, {amount})", self.resized(a, w)?));
+                    let lhs = self.resized(a, w)?;
+                    return Ok(self.prim("dshlw", vec![lhs, amount], vec![]));
                 }
                 let lhs = self.value(a)?;
                 let expr = if op == ">>>" {
-                    format!("asUInt(dshr(asSInt({lhs}), {amount}))")
+                    let signed = self.prim("asSInt", vec![lhs], vec![]);
+                    let shift = self.prim("dshr", vec![signed, amount], vec![]);
+                    self.prim("asUInt", vec![shift], vec![])
                 } else {
-                    format!("dshr({lhs}, {amount})")
+                    self.prim("dshr", vec![lhs, amount], vec![])
                 };
-                resize(expr, aw, w)
+                self.resize(expr, aw, w)
             }
             _ => Err(format!("Unsupported FIRRTL binary operator {op:?}")),
         }
