@@ -102,6 +102,22 @@ pub fn query(design: &Design, op: &str, data: &[u8]) -> Result<Vec<u8>, String> 
                 "external":design.hierarchy().iter().filter(|name|design.definitions()[*name].is_external()).collect::<Vec<_>>()
             }),
         ),
+        // Keep board topology checks proportional to the selected top. A
+        // full definitions request can include millions of operations.
+        "top-instances" => {
+            let mut children = Map::new();
+            for (_, op) in design.definitions()[design.top()].instances() {
+                let name = op.attribute("instanceName")?;
+                let target = op.attribute("moduleName")?;
+                if children
+                    .insert(name.to_owned(), Value::from(target))
+                    .is_some()
+                {
+                    return Err(op.error(&format!("duplicate top instance {name}")));
+                }
+            }
+            json_bytes(&children)
+        }
         "definitions" => json_bytes(design.definitions()),
         "feedback-independent" => json_bytes(&design.independent_feedback()?),
         "physical-names" => json_bytes(&design.physical_names()?),
