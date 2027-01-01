@@ -135,6 +135,7 @@ mlirLocationFromAttribute
 mlirLocationFusedGet
 mlirLocationFusedGetLocations
 mlirLocationFusedGetNumLocations
+mlirLocationGetAttribute
 mlirLocationIsACallSite
 mlirLocationIsAFileLineColRange
 mlirLocationIsAFused

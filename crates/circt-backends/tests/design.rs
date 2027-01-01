@@ -118,3 +118,52 @@ fn port_locations_do_not_rename_register_storage() {
     assert_eq!(sites[1]["name"], "rhdl.q");
     assert_eq!(sites[2]["line"], 33);
 }
+
+#[test]
+fn forwarded_outputs_keep_distinct_sites_without_renaming_their_input() {
+    let src = br#"
+        hw.module @Passthrough(in %en: i1,
+             out a: i1 loc("bridge.rb":11:1), out b: i1 loc("bridge.rb":13:1)) {
+          hw.output %en, %en : i1, i1
+        }
+    "#;
+    let d = Design::from_mlir(&host(), src, None).unwrap();
+    let map = d.source_map(&Default::default()).unwrap();
+    for (output, line) in [("a", 11), ("b", 13)] {
+        let ids = map["signals"][output].as_array().unwrap();
+        assert_eq!(ids.len(), 1);
+        let op = &map["operations"][ids[0].as_str().unwrap()];
+        assert_eq!(op["kind"], "hw.output");
+        assert_eq!(op["origins"][0]["line"], line);
+    }
+    assert!(map["signals"].get("en").is_none());
+}
+
+#[test]
+fn bulk_and_flipped_ports_keep_firrtl_assignment_locations_through_bytecode() {
+    let tools = host();
+    let source = r#"FIRRTL version 7.0.0
+circuit Bulk:
+  public module Bulk:
+    input upstream: { data: UInt<3>, flip ready: UInt<1> }
+    output downstream: { data: UInt<3>, flip ready: UInt<1> }
+    input lanes: UInt<3>[2]
+    output result: UInt<3>[2]
+    connect result, lanes @[ports.rb 12:3]
+    connect downstream, upstream @[ports.rb 13:3]
+"#;
+    let design = Design::from_firrtl(&tools, source, None, false).unwrap();
+    let saved = Design::from_mlir(&tools, design.bytecode(), None).unwrap();
+    let map = saved.source_map(&Default::default()).unwrap();
+    for (pin, line) in [
+        ("result_0", 12),
+        ("result_1", 12),
+        ("upstream_ready", 13),
+        ("downstream_data", 13),
+    ] {
+        let id = map["signals"][pin][0].as_str().unwrap();
+        let origin = &map["operations"][id]["origins"][0];
+        assert_eq!(origin["file"], "ports.rb", "{pin}");
+        assert_eq!(origin["line"], line, "{pin}");
+    }
+}

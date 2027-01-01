@@ -47,6 +47,7 @@ impl Design {
             }
         }
         let mut edges = IndexMap::new();
+        let mut forwards = HashMap::new();
         let (scopes, _) = names::scopes(&self.definitions, self.top(), "", false)?;
         // A stack keeps closure traversal independent of the process stack.
         let mut pending = vec![(Some(0), Edges::new())];
@@ -81,11 +82,31 @@ impl Design {
             }
             let resolve = |id: &u32| ids.get(id).cloned().unwrap_or(Source::Empty);
             if let Some(out) = def.operations.iter().find(|op| op.name == "hw.output") {
-                let pins = def
-                    .outputs()
-                    .zip(&out.operands)
-                    .map(|(p, id)| (scope.labels[&p.name].clone(), resolve(id)))
-                    .collect();
+                let mut pins = Vec::with_capacity(out.operands.len());
+                for (i, (p, id)) in def.outputs().zip(&out.operands).enumerate() {
+                    let label = scope.labels[&p.name].clone();
+                    let source = resolve(id);
+                    // A direct input or a child output can be forwarded without
+                    // a producing op in this module. Describe that operand of
+                    // hw.output separately, retaining the upstream alias.
+                    if matches!(source, Source::Alias(_)) {
+                        let origins = def
+                            .output_origins
+                            .get(i)
+                            .into_iter()
+                            .flatten()
+                            .filter(|site| site.file != "<stdin>")
+                            .collect::<Vec<_>>();
+                        if !origins.is_empty() {
+                            let key = format!("{name}/output/{i}");
+                            operations.entry(key.clone()).or_insert_with(|| json!({
+                                "kind": "hw.output", "operands": [id], "results": [], "origins": origins
+                            }));
+                            forwards.insert(label.clone(), key);
+                        }
+                    }
+                    pins.push((label, source));
+                }
                 pending.push((None, pins));
             }
             for (&op, &j) in scope.children.iter().rev() {
@@ -127,10 +148,13 @@ impl Design {
         let signals = edges
             .into_iter()
             .map(|(name, s)| {
-                let list = match s {
+                let mut list = match s {
                     Source::Operation(id) => vec![Value::String(id)],
                     _ => Vec::new(),
                 };
+                if let Some(id) = forwards.remove(&name) {
+                    list.push(Value::String(id));
+                }
                 (name, Value::Array(list))
             })
             .collect::<Map<String, Value>>();

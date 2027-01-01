@@ -1,5 +1,7 @@
 use super::{bytes, ir::Op, string, sys, Context, Module, Result};
 
+mod ports;
+
 /// Managers own their attached C passes. Options are scoped to one invocation.
 struct Manager(sys::MlirPassManager);
 struct Options(sys::CirctFirtoolFirtoolOptions);
@@ -64,6 +66,7 @@ impl Module<'_> {
                 options.0,
                 sys::CIRCT_FIRTOOL_PRESERVE_VALUES_MODE_NAMED,
             );
+            let mut sites = ports::PortSites::default();
             if scalar {
                 // Scalarize module boundaries, not internal storage. Splitting
                 // a ROM or a preset register duplicates the whole image on
@@ -76,6 +79,9 @@ impl Module<'_> {
                         "firrtl.module" | "firrtl.extmodule" | "firrtl.intmodule"
                     ) {
                         op.set_attr("convention", convention);
+                        if op.is("firrtl.module") {
+                            sites.collect(op)?;
+                        }
                     }
                 }
                 // FIRRTL 7 permits partial domain associations. Never erase
@@ -93,6 +99,7 @@ impl Module<'_> {
                 return Err("Cannot populate FIRRTL lowering passes".into());
             }
             pm.run(&mut self, "FIRRTL lowering failed")?;
+            sites.restore(self.op())?;
         }
         Ok(self.bytecode())
     }

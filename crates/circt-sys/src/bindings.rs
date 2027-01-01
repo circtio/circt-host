@@ -213,6 +213,9 @@ unsafe extern "C" {
     pub fn mlirDialectHandleLoadDialect(arg1: MlirDialectHandle, arg2: MlirContext) -> MlirDialect;
 }
 unsafe extern "C" {
+    pub fn mlirLocationGetAttribute(location: MlirLocation) -> MlirAttribute;
+}
+unsafe extern "C" {
     pub fn mlirLocationFromAttribute(attribute: MlirAttribute) -> MlirLocation;
 }
 unsafe extern "C" {
