@@ -109,8 +109,8 @@ target/session "$CIRCT_HOST_BIN" verilator ""
 ~~~
 
 The [ownership test](test/abi.c) checks stale handles and short buffers.
-The [adder examples](test/design.c) exercise both construction formats,
-including a v2 adder with an inferred nine-bit output. The
+The [adder examples](test/design.c) use typed construction for an
+eight-bit wrapping increment and a sum with an inferred nine-bit output. The
 [register test](test/session.c) replays a saved 193-bit register after
 releasing the compiler. See the [ABI guide](ABI.md) for command shapes.
 
