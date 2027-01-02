@@ -49,6 +49,7 @@ name = "circt-backends"
 version = "0.1.0"
 dependencies = [
  "circt-builder",
+ "circt-projection",
  "indexmap",
  "libloading",
  "num-bigint",
@@ -68,7 +69,6 @@ dependencies = [
  "num-traits",
  "serde",
  "serde_json",
- "sha2",
 ]
 
 [[package]]
@@ -117,10 +117,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "circt-projection"
+version = "0.1.0"
+dependencies = [
+ "indexmap",
+ "serde",
+]
+
+[[package]]
 name = "circt-raise"
 version = "0.1.0"
 dependencies = [
- "circt-builder",
+ "circt-projection",
  "indexmap",
  "num-bigint",
  "num-traits",

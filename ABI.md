@@ -1,4 +1,4 @@
-# Compiler ABI 1
+# Compiler ABI 2
 
 Use [circtio.h](include/circtio.h) for types and signatures. The ABI
 accepts byte ranges and returns 64-bit opaque handles. Keep inputs
@@ -26,29 +26,42 @@ null pointer.
 
 `circtio_compile` takes one of three formats. `CIRCTIO_MLIR` accepts
 HW dialect assembly or bytecode. `CIRCTIO_FIRRTL` accepts the original
-FIRRTL text, including existing 5.1 files. `CIRCTIO_BUILDER` accepts a
-[complete fixed-width batch](https://github.com/circtio/circt-contracts/blob/main/schemas/construction.schema.json).
-For an ordered request, include `"format": "circt.construction.v2"` and follow
-the [typed schema](https://github.com/circtio/circt-contracts/blob/main/schemas/construction-v2.schema.json).
-Both formats share the ABI, typed construction graph and FIRRTL 7.0.0
-writer. A compatible context reports
-`"typed": "circt.construction.v2"` and `"typed_export": true`.
-Each `build` response carries `"construction": "circt.construction.v2"`,
-including partial module groups and the final header. Clients can check
-this field to detect older libraries that still use a different writer
-for fixed-width batches. See [test/design.c](test/design.c) for a complete example.
+FIRRTL text, including existing 5.1 files. `CIRCTIO_BUILDER` accepts a complete
+[typed circuit](https://github.com/circtio/circt-contracts/blob/main/schemas/construction-v2.schema.json)
+with `"format": "circt.construction.v2"`. The constructor emits FIRRTL 7.0.0.
+A compatible context reports `"typed": "circt.construction.v2"` and
+`"typed_export": true`. Every `build` response includes
+`"construction": "circt.construction.v2"`. See [test/design.c](test/design.c)
+for a complete example.
 
-During elaboration, a frontend can call `circtio_infix_width` before
-creating a context to infer the width for an `infix` expression. For example,
-`circtio_infix_width((const uint8_t *)"+", 1, 8, 8)` returns 9. Zero signals an
-invalid operation, invalid input width or overflow. The builder checks the
-result again when it receives the completed batch.
+### Migration and batching
+
+Update the header, library, workers and clients together. ABI 2 removes
+construction v1, the `specialize` operation and `circtio_infix_width`.
+Frontends assign unique module names to each elaborated configuration.
+Use ordered typed items and explicit arithmetic choices, including `add`
+for a full-width sum and `add_wrap` for a wrapping sum. The builder infers
+omitted widths. A `latch` annotation on a wire or output records deliberate
+feedback and opts the circuit into validation.
+
+Send a complete circuit to `build` to get annotated FIRRTL. For larger
+hierarchies, the same operation can process bounded groups of modules.
+Submit children first with `fragment: true`, the same `top` and individual
+`modules` arrays. Pass the child `interfaces` back as `dependencies` when
+referencing definitions outside a group. Collect `files`, `latches` and
+`annotations` from all responses. Request the `header` with the ordered
+module `names` and collected `annotations`. Prefix the returned header
+to the fragment bodies joined by a single newline and compile the resulting
+FIRRTL with the collected latch policy. Features that need circuit-wide
+analysis, such as layers and module choices, require a complete circuit.
+[The batch tests](crates/circt-builder/tests/construction.rs) demonstrate
+the byte-for-byte relationship between the two forms.
 
 The request protocol is versioned independently from the C calling convention.
-Check that `capabilities` returns `"protocol":1` and the required features
+Check that `capabilities` returns `"protocol":2` and the required features
 before sending structured requests. A distributor can run each worker with
 `--circtio-protocol` to check its name and protocol number before packaging.
-For example, `circt-host-import --circtio-protocol` prints `circt-host-import 1`.
+For example, `circt-host-import --circtio-protocol` prints `circt-host-import 2`.
 
 Use flags zero unless requesting `CIRCTIO_ALLOW_LATCHES` for a known
 FIRRTL feedback design. An empty top uses the declared or unique root.
@@ -62,8 +75,7 @@ bytecode, interface and hierarchy.
 | --- | --- | --- |
 | `version` | Empty | Pinned CIRCT release string |
 | `capabilities` | `{}` | Request protocol, release, verification, construction and import support |
-| `specialize` | [Child-first hierarchy](https://github.com/circtio/circt-contracts/blob/main/schemas/specialization.schema.json) | `names` array with stable module identities |
-| `build` | Construction batch | `construction`, annotated `firrtl`, source `files` and inferred `latches` |
+| `build` | Typed circuit, fragment or header request | `construction` and annotated `firrtl`, source `files` and explicit `latches`, or the requested fragment or header |
 | `typed.export` | `circuit` (v2), `target`, positive `bound` for BMC | `text`, `files`, `top`, or bounded results with per-test verdicts |
 | `check-tools` | UTF-8 `mlir`, `firrtl` or `builder` | Empty result on success. Optional when a client needs separate toolchain errors. |
 | `verify` | MLIR text or bytecode | Verified bytecode |
@@ -81,7 +93,7 @@ bytecode, interface and hierarchy.
 | `source-map` | Optional `files` map of labels to digests | Version 1 source map |
 | `modules` | Optional `files` and `hints` | Local module views with checked names |
 | `flat` | Optional `prefix` | Flattened design view |
-| `wrap` | Wrapper `module` with imported instances | `construction` format, `linked` and `generated` MLIR, source `files` |
+| `wrap` | One-module v2 circuit with imported instances | `construction` format, `linked` and `generated` MLIR, source `files` |
 | `synth` | Empty | Synthesized module |
 | `rtl.verilog` | Optional `extra_args` array | SystemVerilog text |
 | `rtl.arcilator-input` | Empty | Prepared MLIR for Arcilator |

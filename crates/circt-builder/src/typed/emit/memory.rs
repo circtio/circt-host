@@ -32,6 +32,10 @@ fn port_name(prefix: &str, i: usize, count: usize) -> String {
 }
 
 impl Bank<'_> {
+    fn unused(&self) -> bool {
+        self.reads.is_empty() && self.writes.is_empty()
+    }
+
     fn registered(&self) -> bool {
         self.sync && (self.image.is_some() || self.mode != ReadUnderWrite::Undefined)
     }
@@ -141,10 +145,7 @@ impl<'a> Scope<'a> {
 
     pub(super) fn emit_banks(&self, out: &mut String) -> Result<()> {
         for bank in self.banks.values() {
-            if bank.reads.is_empty() && bank.writes.is_empty() {
-                return Err(format!("Memory {} has no ports", bank.name));
-            }
-            if bank.image.is_some() {
+            if bank.unused() || bank.image.is_some() {
                 continue;
             }
             let latency = u8::from(bank.sync && !bank.registered());
@@ -175,10 +176,9 @@ impl<'a> Scope<'a> {
         Ok(())
     }
 
-    // Stream images to FIRRTL so a saved circuit never relies on
-    // a simulator's current directory or on a surviving $readmem file.
-    // Read-only words are constants. Writable words are preset registers,
-    // independent of run-time reset. Leave ordinary memories inferable.
+    // Store an initialized RAM as a single vector register. Its packed
+    // attribute supplies power-on contents, independent of runtime reset.
+    // Dynamic updates remain in declaration order to retain write priority.
     fn emit_image(
         &self,
         bank: &Bank,
@@ -187,31 +187,27 @@ impl<'a> Scope<'a> {
         out: &mut String,
     ) -> Result<()> {
         let (name, ty, loc, depth) = (&bank.name, &bank.ty, &bank.loc, bank.depth);
-        writeln!(out, "    wire {name}: {ty}[{depth}]{loc}").unwrap();
-        for (idx, word) in words.iter().enumerate() {
-            if let Some(first) = bank.writes.first() {
-                let cell = image_cell(name, idx);
-                if self.names.contains(&cell) {
-                    return Err(format!("Duplicate hardware declaration {cell}"));
+        if let Some(first) = bank.writes.first() {
+            let clock = self.source(first.clock)?;
+            writeln!(out, "    reg {name}: {ty}[{depth}], {clock}{loc}").unwrap();
+            for w in &bank.writes {
+                if w.clock != first.clock {
+                    return Err(format!(
+                        "{name}: initialized write ports must share a clock"
+                    ));
                 }
-                let clock = self.source(first.clock)?;
-                writeln!(out, "    reg {cell}: {ty}, {clock}{loc}").unwrap();
-                writeln!(out, "    connect {name}[{idx}], {cell}{loc}").unwrap();
-                for w in &bank.writes {
-                    if w.clock != first.clock {
-                        return Err(format!(
-                            "{name}: initialized write ports must share a clock"
-                        ));
-                    }
-                    let (addr, en, data, origin) = (
-                        self.source(w.addr)?,
-                        self.source(w.enable)?,
-                        &w.data,
-                        &w.loc,
-                    );
-                    writeln!(out,"    when and({en}, eq({addr}, UInt({idx}))):{origin}\n      connect {cell}, {data}{origin}").unwrap();
-                }
-            } else {
+                let addr = self.source(w.addr)?;
+                let en = self.source(w.enable)?;
+                writeln!(
+                    out,
+                    "    when {en}:{}\n      connect {name}[{addr}], {}{}",
+                    w.loc, w.data, w.loc
+                )
+                .unwrap();
+            }
+        } else {
+            writeln!(out, "    wire {name}: {ty}[{depth}]{loc}").unwrap();
+            for (idx, word) in words.iter().enumerate() {
                 let literal = element.literal(word)?;
                 writeln!(out, "    connect {name}[{idx}], {literal}{loc}").unwrap();
             }
@@ -221,6 +217,9 @@ impl<'a> Scope<'a> {
 
     pub(super) fn connect_banks(&self, out: &mut String) -> Result<()> {
         for bank in self.banks.values() {
+            if bank.unused() {
+                continue;
+            }
             if let Some((element, words)) = bank.image {
                 self.emit_image(bank, element, words, out)?;
             }

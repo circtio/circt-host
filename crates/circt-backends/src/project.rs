@@ -5,7 +5,7 @@ mod expressions;
 mod memory;
 mod synth;
 use super::{design::*, names::*};
-use circt_builder::{
+use circt_projection::{
     Assignment, Binding, Direction, Expr, Id, Instance, Module, Net, Process, Register, ResetKind,
     Statement,
 };

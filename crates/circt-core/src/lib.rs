@@ -30,6 +30,7 @@ impl Context {
     /// buffers travel as bytes. Construction batches live only for this call.
     pub fn request(&self, op: &str, data: &[u8]) -> Result<Vec<u8>, String> {
         match op {
+            "build" => return builder::build_bytes(data),
             "lower-firrtl" | "lower-latches" => {
                 return self.tools.lower(data, op == "lower-latches")
             }
@@ -81,16 +82,14 @@ impl Context {
         let value: Value =
             serde_json::from_slice(data).map_err(|e| format!("Invalid {op} request: {e}"))?;
         let response = match op {
-            "build" => builder::build(value)?,
             "typed.export" => typed_export::export(&self.tools, value)?,
-            "specialize" => builder::specialize(value)?,
             #[cfg(feature = "import")]
             name if name.starts_with("import.") => import::request(&self.tools, name, value)?,
             #[cfg(feature = "import")]
             name if name.starts_with("raise.") => raise::request(name, value)?,
             name if name.starts_with("rtl.") => rtl::request(&self.tools, name, value)?,
             "capabilities" => {
-                json!({"protocol":1,"release":RELEASE,"verification":true,"builder":true,"typed":builder::typed::FORMAT,"typed_export":true,"import":cfg!(feature="import")})
+                json!({"protocol":2,"release":RELEASE,"verification":true,"builder":true,"typed":builder::FORMAT,"typed_export":true,"import":cfg!(feature="import")})
             }
             _ => return Err(format!("Unsupported compiler operation {op}")),
         };

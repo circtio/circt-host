@@ -2,6 +2,7 @@
 //! predecessors by module-local index. Connections are kept in program
 //! order so FIRRTL can infer widths, reset kinds and last-connect priority.
 //! There are no caller-supplied FIRRTL expressions or pass pipelines.
+mod batch;
 mod emit;
 mod extensions;
 mod infer;
@@ -10,13 +11,15 @@ mod properties;
 mod types;
 
 use crate::{common::Result, Emission, Id, Origin};
+pub use batch::{build, build_bytes};
+use extensions::EmittedAnnotation;
 pub use extensions::{
     Annotation, Domain, External, Layer, LayerStyle, Parameter, TestKind, TestMarker, TestParam,
 };
 use indexmap::{IndexMap, IndexSet};
 pub use properties::{Metadata, Property, PropertyAssertion, PropertyOp};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 pub use types::{Field, Type};
 
 pub const FORMAT: &str = "circt.construction.v2";
@@ -157,6 +160,9 @@ pub enum Operation {
     Instance {
         name: String,
         module: String,
+        /// Optional assertions on an already elaborated imported dependency.
+        #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+        parameters: IndexMap<String, String>,
     },
     Literal {
         r#type: Type,
@@ -336,64 +342,106 @@ pub(crate) fn header(top: &str, annotations: &[impl Serialize]) -> Result<String
     Ok(out)
 }
 
-/// The native circuit API and bounded construction batches use this same
-/// module pipeline. Only the interface, names and emitted result survive
-/// from one module to the next.
-pub(crate) struct Compilation<'a> {
+impl Module {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            ..Self::default()
+        }
+    }
+
+    /// Return a stable module-local ID. Every operand must precede this item.
+    pub fn item(&mut self, operation: Operation) -> Id {
+        let id = self.items.len();
+        self.items.push(Item {
+            operation,
+            loc: None,
+        });
+        id
+    }
+
+    /// Append a connection in FIRRTL last-connect order.
+    pub fn connect(&mut self, dst: Id, src: Id) {
+        self.body.push(Statement {
+            action: Action::Connect { dst, src },
+            loc: None,
+        });
+    }
+}
+
+/// Complete circuits and bounded batches consume exactly the same items.
+/// Child interfaces survive between modules. The module-local value arena
+/// can be discarded immediately after emission.
+struct Compilation<'a> {
     top: &'a str,
     names: HashSet<String>,
-    interfaces: HashMap<String, Type>,
-    pub body: String,
-    pub annotations: Vec<serde_json::Value>,
-    pub files: IndexSet<String>,
+    interfaces: IndexMap<String, Type>,
+    body: String,
+    annotations: Vec<EmittedAnnotation>,
+    files: IndexSet<String>,
+    latches: Vec<String>,
 }
 
 impl<'a> Compilation<'a> {
-    pub fn new(top: &'a str, names: HashSet<String>) -> Result<Self> {
+    fn new(top: &'a str) -> Result<Self> {
         ident(top)?;
         Ok(Self {
             top,
-            names,
-            interfaces: HashMap::new(),
+            names: HashSet::new(),
+            interfaces: IndexMap::new(),
             body: String::new(),
             annotations: Vec::new(),
             files: IndexSet::new(),
+            latches: Vec::new(),
         })
     }
 
-    pub fn module(&mut self, module: &mut Module) -> Result<()> {
+    fn module(&mut self, module: &mut Module) -> Result<()> {
+        let name = ident(&module.name)?;
+        if self.names.contains(name) {
+            return Err(format!("Duplicate module {name}"));
+        }
         if !self.body.is_empty() {
             self.body.push('\n');
         }
-        module.emit_annotations(self.top, &mut self.annotations)?;
+        module.emit_annotations(self.top, &mut self.annotations, &mut self.latches)?;
         module.resolve_properties(self.top)?;
         module.infer(
             &mut self.interfaces,
             module.public || module.name == self.top,
         )?;
         module
-            .emit(self.top, &self.names, &mut self.body, &mut self.files)
-            .map_err(|e| format!("{}: {e}", module.name))
+            .emit(
+                self.top,
+                &self.names,
+                &self.interfaces,
+                &mut self.body,
+                &mut self.files,
+            )
+            .map_err(|e| format!("{}: {e}", module.name))?;
+        self.names.insert(module.name.clone());
+        Ok(())
     }
 }
 
 impl Circuit {
+    pub fn new(top: impl Into<String>, modules: Vec<Module>) -> Self {
+        Self {
+            format: FORMAT.into(),
+            top: top.into(),
+            modules,
+            layers: vec![],
+        }
+    }
+
     pub fn emit(mut self) -> Result<Emission> {
-        if self.format != FORMAT {
-            return Err(format!("Unknown construction format {:?}", self.format));
-        }
-        let mut names = HashSet::new();
-        for module in &self.modules {
-            if !names.insert(ident(&module.name)?.to_string()) {
-                return Err(format!("Duplicate module {}", module.name));
-            }
-        }
-        if !names.contains(self.top.as_str()) {
-            return Err(format!("Unknown top {}", self.top));
-        }
-        let mut compilation = Compilation::new(&self.top, names)?;
+        check_format(&self.format)?;
+        let mut compilation = Compilation::new(&self.top)?;
         for module in &mut self.modules {
             compilation.module(module)?;
+        }
+        if !compilation.names.contains(&self.top) {
+            return Err(format!("Unknown top {}", self.top));
         }
         let mut firrtl = self.preamble(&compilation.names, &compilation.annotations)?;
         firrtl.push_str(&compilation.body);
@@ -410,7 +458,16 @@ impl Circuit {
         Ok(Emission {
             firrtl,
             files: compilation.files.into_iter().collect(),
-            latches: vec![],
+            latches: compilation.latches,
         })
     }
+}
+
+fn check_format(format: &str) -> Result<()> {
+    if format != FORMAT {
+        return Err(format!(
+            "Unknown construction format {format:?}, expected {FORMAT}"
+        ));
+    }
+    Ok(())
 }

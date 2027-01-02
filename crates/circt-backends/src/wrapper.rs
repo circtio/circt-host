@@ -1,16 +1,9 @@
-//! A wrapper only depends on the imported module signatures. Lower it
-//! independently, then append its implementation to the original module
-//! using the worker's typed symbol table and verifier.
+//! Link one typed module against a verified design. Existing implementations
+//! remain untouched. Only their port declarations enter the FIRRTL graph.
 use crate::design::{Design, Port, Res};
-use circt_builder::{emit_wrapper, Direction, ExternalPort, ExternalType, Module};
+use circt_builder::{Circuit, External, Module, Operation, Type, FORMAT};
 use indexmap::IndexSet;
-use serde::{Deserialize, Serialize};
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Request {
-    module: Module,
-}
+use serde::Serialize;
 
 #[derive(Serialize)]
 struct Linked<'a> {
@@ -20,85 +13,104 @@ struct Linked<'a> {
     files: Vec<String>,
 }
 
-fn external_port(module: &str, port: &Port) -> Res<ExternalPort> {
-    let ty = if port.ty == "!seq.clock" {
-        ExternalType::Clock
+fn external_port(module: &str, port: &Port) -> Res<Operation> {
+    let r#type = if port.ty == "!seq.clock" {
+        Type::Clock
     } else if port.width != 0 && port.ty == format!("i{}", port.width) {
-        ExternalType::UInt(port.width)
+        Type::Uint {
+            width: Some(port.width),
+        }
     } else {
         return Err(format!(
             "Unsupported wrapper port {module}.{} of type {}",
             port.name, port.ty
         ));
     };
-    let direction = match port.direction {
-        "in" => Direction::In,
-        "out" => Direction::Out,
+    let name = port.name.clone();
+    Ok(match port.direction {
+        "in" => Operation::Input { name, r#type },
+        "out" => Operation::Output { name, r#type },
         other => return Err(format!("Invalid wrapper port direction {other}")),
-    };
-    Ok(ExternalPort {
-        name: port.name.clone(),
-        direction,
-        ty,
     })
 }
 
 impl Design {
     pub fn wrap(&self, data: &[u8]) -> Res<Vec<u8>> {
-        let Request { module } = serde_json::from_slice(data)
+        let mut graph: Circuit = serde_json::from_slice(data)
             .map_err(|e| format!("Invalid wrapper construction: {e}"))?;
-        let names: IndexSet<&str> = module
-            .instances
-            .iter()
-            .map(|inst| inst.module_name.as_str())
-            .collect();
-        if !names.contains(self.top()) {
+        let [module] = graph.modules.as_mut_slice() else {
+            return Err("A wrapper must be one typed module".into());
+        };
+        if module.name != graph.top || graph.format != FORMAT {
             return Err(format!(
-                "Wrapper must instantiate imported top {}",
-                self.top()
+                "Expected one {FORMAT} wrapper module named {}",
+                graph.top
             ));
         }
         if self.definitions().contains_key(&module.name) {
             return Err(format!("Wrapper name already defined: {}", module.name));
         }
 
-        let mut dependencies = Vec::with_capacity(names.len());
-        for name in names {
+        let mut names = IndexSet::new();
+        for item in &mut module.items {
+            let Operation::Instance {
+                module: name,
+                parameters,
+                ..
+            } = &mut item.operation
+            else {
+                continue;
+            };
             let child = self
                 .definitions()
-                .get(name)
+                .get(name.as_str())
                 .ok_or_else(|| format!("Unknown wrapper dependency {name}"))?;
-            let ports = child
-                .ports
-                .iter()
-                .map(|port| external_port(name, port))
-                .collect::<Res<Vec<_>>>()?;
-            dependencies.push((name.to_string(), ports));
-        }
-
-        // An imported implementation is already elaborated. Binding a
-        // different parameter value without regenerating it would silently
-        // connect a wrapper to the wrong specialization.
-        for inst in &module.instances {
-            let name = &inst.module_name;
-            let params = self.definitions()[name]
+            names.insert(name.clone());
+            // These are assertions on a selected implementation, never
+            // overrides. Regenerating that implementation is separate.
+            let fixed = child
                 .attributes
                 .get("parameters")
                 .and_then(serde_json::Value::as_object);
-            for (key, value) in &inst.parameters {
-                let fixed = params
-                    .and_then(|p| p.get(key))
+            for (key, value) in std::mem::take(parameters) {
+                let param = fixed
+                    .and_then(|map| map.get(&key))
                     .ok_or_else(|| format!("Unknown wrapper parameter {name}.{key}"))?;
-                if !matches!(fixed, serde_json::Value::Number(n) if n.as_str() == value) {
+                if !matches!(param,serde_json::Value::Number(n) if n.as_str() == value) {
                     return Err(format!(
-                        "Imported parameter {name}.{key} is fixed at {fixed}"
+                        "Imported parameter {name}.{key} is fixed at {param}"
                     ));
                 }
             }
         }
-
-        let source = emit_wrapper(module, dependencies)?;
-        let wrapper = self.tools().lower(source.firrtl.as_bytes(), false)?;
+        if !names.contains(self.top()) {
+            return Err(format!(
+                "Wrapper must instantiate imported top {}",
+                self.top()
+            ));
+        }
+        let mut declarations = Vec::with_capacity(names.len());
+        for name in names {
+            let mut stub = Module::new(&name);
+            for port in &self.definitions()[&name].ports {
+                stub.item(external_port(&name, port)?);
+            }
+            stub.external = Some(External {
+                defname: name,
+                inline: None,
+                parameters: Default::default(),
+            });
+            declarations.push(stub);
+        }
+        graph.modules.splice(..0, declarations);
+        let source = graph.emit()?;
+        let wrapper = if source.latches.is_empty() {
+            self.tools().lower(source.firrtl.as_bytes(), false)?
+        } else {
+            Self::from_firrtl(self.tools(), &source.firrtl, None, true)?
+                .mlir()
+                .to_vec()
+        };
         let original = self.bytecode();
         let mut input = Vec::with_capacity(original.len() + wrapper.len());
         input.extend_from_slice(original);
@@ -110,7 +122,7 @@ impl Design {
         )?;
         let linked = self.tools().print_with_locations(&code)?;
         serde_json::to_vec(&Linked {
-            construction: circt_builder::typed::FORMAT,
+            construction: FORMAT,
             linked: std::str::from_utf8(&linked).map_err(|_| "Invalid linked MLIR")?,
             generated: std::str::from_utf8(&wrapper).map_err(|_| "Invalid wrapper MLIR")?,
             files: source.files,

@@ -20,6 +20,7 @@ pub enum Property {
         value: String,
     },
     Double {
+        #[serde(deserialize_with = "extensions::real")]
         value: f64,
     },
     Bool {

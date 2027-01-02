@@ -63,8 +63,9 @@ pub(super) fn fuse<'a>(
         .first()
         .ok_or_else(|| rw.error("no clocked writer for shared memory"))?;
     let read_clock = first.operand(1);
+    let single_writer = writers.len() == 1;
     for reg in writers {
-        write_port(rw, mem, probe, reg)?;
+        write_port(rw, mem, probe, reg, single_writer)?;
     }
 
     for read in probe.users() {
@@ -84,13 +85,22 @@ pub(super) fn fuse<'a>(
     Ok(())
 }
 
-fn write_port<'a>(rw: Rewriter<'a>, mem: Value<'a>, probe: Value<'a>, reg: Op<'a>) -> Result<()> {
+fn write_port<'a>(
+    rw: Rewriter<'a>,
+    mem: Value<'a>,
+    probe: Value<'a>,
+    reg: Op<'a>,
+    single_writer: bool,
+) -> Result<()> {
     let next = reg
         .operand(0)
         .op("comb.mux")
         .ok_or_else(|| rw.error("unsupported memory driver or initial image"))?;
     let enable = next.operand(0);
-    if next.operand(2) != reg.result() {
+    // A sole writer can read its held state from the shared probe.
+    // With multiple writers each hold must point at its own register.
+    let local_hold = next.operand(2) == reg.result();
+    if !(local_hold || single_writer && next.operand(2) == probe) {
         return Err(rw.error("memory write does not hold the previous register"));
     }
     let mut update = next.operand(1);
@@ -137,7 +147,7 @@ fn write_port<'a>(rw: Rewriter<'a>, mem: Value<'a>, probe: Value<'a>, reg: Op<'a
         ],
         &[("operandSegmentSizes", segments)],
     )?;
-    if reg.result().users().len() != 1 {
+    if reg.result().users().len() != usize::from(local_hold) {
         return Err(rw.error("unexpected additional register use"));
     }
     reg.result().replace(probe);

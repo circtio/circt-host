@@ -5,8 +5,8 @@ verified design, and choose a simulator. The [Ruby SDK](https://github.com/circt
 uses this library. A Rust or C client can use it independently.
 
 ~~~text
-  Fixed-width builders (v1)    Typed frontends (v2)
-                     |           |
+         Ruby generators           Rust and C clients
+                      \          /
                    typed construction v2
                             |
                      FIRRTL 7.0.0 <------------ FIRRTL / Chisel
@@ -58,19 +58,22 @@ absolute UTF-8 path. Clients locate the library separately. The Ruby
 
 ## Use a frontend or backend
 
-* With `circt_core`, call `Context::compile` with `Input::Builder`,
+* With `circt_core`, call `Context::compile` with
   [`Input::Typed`](crates/circt-builder/README.md#typed-construction-v2),
   `Input::Firrtl` or `Input::Mlir`. The last form accepts assembly or
   bytecode. Pass the desired top for a multi-root library. A design owns
   its data and can outlive its context.
-* Each frontend may run generators, record source spans and print source
-  in its own language. The builder owns specialization, operand sizing,
-  hierarchy checks, register and memory semantics and annotated FIRRTL
-  emission. Both construction APIs use the same typed operations and
-  FIRRTL writer. `Circuit::into_typed` exposes the normalized graph and
-  latch labels for inspection. Keep the exact emitted text to replay a
-  build. Existing FIRRTL 5.1 inputs remain supported. Explicit transparent
-  latches use a separate checked lowering mode.
+* A frontend runs its generators, resolves module specializations and
+  submits one ordered **circt.construction.v2** circuit. The builder checks
+  types, connections and hierarchy, resolves inferred widths and emits
+  FIRRTL 7.0.0 with source locations. Keep the exact emitted text and
+  latch policy to replay a build. Existing FIRRTL 5.1 files work as
+  external inputs. Explicit transparent latches use checked lowering.
+* Update clients, library and workers together for **ABI 2 and protocol 2**.
+  Construction v1, specialization requests and the infix width query have
+  been removed. [The API guide](ABI.md) covers migration and large batches.
+  The separate `circt-projection` crate describes verified hardware for
+  simulation and raising. Source generators use `circt-builder`.
 * Use `Design::build_model` with `interpreter`, `jit`, `compiler`,
   `arcilator` or `verilator`. The Rust engines consume an RHDP v1 plan.
   The RTL adapters compile a private copy and accept portable scalar

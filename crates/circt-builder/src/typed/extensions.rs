@@ -1,15 +1,30 @@
 //! Optional CIRCT services. Keep identifiers and typed metadata separate
 //! from user-supplied SystemVerilog file contents.
 use super::*;
-use serde_json::json;
 use std::fmt::Write;
+
+// Arbitrary-precision JSON preserves decimals as Number tokens. Serde's
+// buffered tagged and untagged enums must decode those tokens as numbers
+// before a recursive map variant can mistake them for user properties.
+pub(super) fn real<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> std::result::Result<f64, D::Error> {
+    let n = serde_json::Number::deserialize(input)?;
+    if !n.is_f64() && !n.is_i64() && !n.is_u64() {
+        return Err(serde::de::Error::custom(
+            "Use a decimal string for a wide integer",
+        ));
+    }
+    n.as_f64()
+        .ok_or_else(|| serde::de::Error::custom("Expected a finite decimal number"))
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum Parameter {
     Integer(i64),
     Unsigned(u64),
-    Real(f64),
+    Real(#[serde(deserialize_with = "real")] f64),
     Text(String),
     Wide { integer: String },
     Raw { raw: String },
@@ -52,6 +67,10 @@ pub struct External {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Annotation {
+    /// Permit checked level-sensitive feedback at this named destination.
+    Latch {
+        signal: String,
+    },
     DontTouch {
         signal: String,
     },
@@ -134,12 +153,70 @@ impl Domain {
     }
 }
 
+/// Exact FIRRTL annotations accepted in an accumulated fragment header.
+/// No client-provided pass names or arbitrary compiler metadata.
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "class", deny_unknown_fields)]
+pub(super) enum EmittedAnnotation {
+    #[serde(rename = "firrtl.transforms.DontTouchAnnotation")]
+    DontTouch { target: String },
+    #[serde(rename = "firrtl.transforms.BlackBoxInlineAnno")]
+    BlackBox {
+        target: String,
+        name: String,
+        text: String,
+    },
+    #[serde(rename = "firrtl.passes.InlineAnnotation")]
+    Inline { target: String },
+    #[serde(rename = "firrtl.transforms.FlattenAnnotation")]
+    Flatten { target: String },
+    #[serde(rename = "firrtl.transforms.NoDedupAnnotation")]
+    NoDedup { target: String },
+    #[serde(rename = "firrtl.transforms.DedupGroupAnnotation")]
+    DedupGroup { target: String, group: String },
+    #[serde(rename = "firrtl.AttributeAnnotation")]
+    Attribute { target: String, description: String },
+}
+
+impl EmittedAnnotation {
+    pub(super) fn target(&self) -> &str {
+        match self {
+            Self::DontTouch { target }
+            | Self::BlackBox { target, .. }
+            | Self::Inline { target }
+            | Self::Flatten { target }
+            | Self::NoDedup { target }
+            | Self::DedupGroup { target, .. }
+            | Self::Attribute { target, .. } => target,
+        }
+    }
+
+    pub(super) fn preserve(
+        annotations: &mut Vec<Self>,
+        target: &str,
+        signal: &str,
+        description: String,
+    ) -> Result<()> {
+        let target = format!("{target}>{}", ident(signal)?);
+        annotations.push(Self::DontTouch {
+            target: target.clone(),
+        });
+        annotations.push(Self::Attribute {
+            target,
+            description,
+        });
+        Ok(())
+    }
+}
+
 impl Module {
     pub(super) fn emit_annotations(
         &self,
         top: &str,
-        annotations: &mut Vec<serde_json::Value>,
+        annotations: &mut Vec<EmittedAnnotation>,
+        latches: &mut Vec<String>,
     ) -> Result<()> {
+        use EmittedAnnotation as Attr;
         let target = format!("~{top}|{}", self.name);
         if let Some(external) = &self.external {
             ident(&external.defname)?;
@@ -147,20 +224,27 @@ impl Module {
                 if text.trim().is_empty() || text.contains('\0') {
                     return Err("Empty or invalid inline RTL".into());
                 }
-                annotations.push(
-                    json!({"class":"firrtl.transforms.BlackBoxInlineAnno","target":target,
-                    "name":format!("{}.sv",self.name),"text":text}),
-                );
+                annotations.push(Attr::BlackBox {
+                    target: target.clone(),
+                    name: format!("{}.sv", self.name),
+                    text: text.clone(),
+                });
             }
         }
-        let writers: HashSet<_> = self
-            .items
-            .iter()
-            .filter_map(|item| match item.operation {
-                Operation::Write { memory, .. } => Some(memory),
-                _ => None,
-            })
-            .collect();
+        // Parameterized RTL can leave an alternate implementation's bank
+        // unconnected. Emit metadata only for storage with physical ports.
+        let mut writable = std::collections::HashMap::new();
+        for item in &self.items {
+            match item.operation {
+                Operation::Write { memory, .. } => {
+                    writable.insert(memory, true);
+                }
+                Operation::Read { memory, .. } => {
+                    writable.entry(memory).or_insert(false);
+                }
+                _ => (),
+            }
+        }
         for (id, item) in self.items.iter().enumerate() {
             match &item.operation {
                 Operation::Reg {
@@ -176,40 +260,75 @@ impl Module {
                 Operation::Memory {
                     name,
                     r#type,
+                    depth,
                     initial: Some(words),
                     ..
-                } if writers.contains(&id) => {
-                    for (index, raw) in words.iter().enumerate() {
-                        let cell = presets::Cell {
-                            name: image_cell(name, index),
-                            ty: r#type,
-                            selector: String::new(),
-                            data: raw,
-                        };
-                        cell.annotate(&target, annotations)?;
+                } => {
+                    if words.len() != *depth as usize {
+                        return Err(format!("Expected {depth} words for memory {name}"));
+                    }
+                    let Some(&written) = writable.get(&id) else {
+                        for word in words {
+                            r#type.literal(word)?;
+                        }
+                        continue;
+                    };
+                    if written {
+                        let description = presets::image(r#type, words)?;
+                        Attr::preserve(annotations, &target, name, description)?;
+                    } else if *depth > 1 {
+                        Attr::preserve(
+                            annotations,
+                            &target,
+                            name,
+                            format!("circt_rb_rom_v1_{name}"),
+                        )?;
                     }
                 }
                 _ => (),
             }
         }
+        let mut marked = HashSet::new();
         for annotation in &self.annotations {
             use Annotation::*;
             let entry = match annotation {
-                DontTouch { signal } => {
-                    json!({"class":"firrtl.transforms.DontTouchAnnotation","target":format!("{target}>{}",ident(signal)?)})
+                Latch { signal } => {
+                    let declared = self.items.iter().any(|item| {
+                        matches!(&item.operation,
+                            Operation::Output { name, .. } | Operation::Wire { name, .. }
+                            if name == signal)
+                    });
+                    if self.external.is_some() || !declared || !marked.insert(signal) {
+                        return Err(format!("Invalid or duplicate latch {}.{signal}", self.name));
+                    }
+                    latches.push(format!("{}.{signal}", self.name));
+                    continue;
                 }
-                Inline => json!({"class":"firrtl.passes.InlineAnnotation","target":target}),
-                Flatten => json!({"class":"firrtl.transforms.FlattenAnnotation","target":target}),
-                NoDedup => json!({"class":"firrtl.transforms.NoDedupAnnotation","target":target}),
+                DontTouch { signal } => Attr::DontTouch {
+                    target: format!("{target}>{}", ident(signal)?),
+                },
+                Inline => Attr::Inline {
+                    target: target.clone(),
+                },
+                Flatten => Attr::Flatten {
+                    target: target.clone(),
+                },
+                NoDedup => Attr::NoDedup {
+                    target: target.clone(),
+                },
                 DedupGroup { group } => {
                     if group.is_empty() {
                         return Err("Missing dedup group".into());
                     }
-                    json!({"class":"firrtl.transforms.DedupGroupAnnotation","target":target,"group":group})
+                    Attr::DedupGroup {
+                        target: target.clone(),
+                        group: group.clone(),
+                    }
                 }
-                Attribute { signal, value } => {
-                    json!({"class":"firrtl.AttributeAnnotation","target":format!("{target}>{}",ident(signal)?),"description":value})
-                }
+                Attribute { signal, value } => Attr::Attribute {
+                    target: format!("{target}>{}", ident(signal)?),
+                    description: value.clone(),
+                },
                 Parameter { name, value } => {
                     let integer = crate::common::integer(value)?;
                     let negative = integer.sign() == num_bigint::Sign::Minus;
@@ -221,7 +340,10 @@ impl Module {
                         "circt_rb_param_v1_{signed}{width}_{packed:x}_{}",
                         ident(name)?
                     );
-                    json!({"class":"firrtl.AttributeAnnotation","target":target,"description":description})
+                    Attr::Attribute {
+                        target: target.clone(),
+                        description,
+                    }
                 }
             };
             annotations.push(entry);
@@ -230,7 +352,7 @@ impl Module {
     }
 }
 
-fn check_layers(
+pub(super) fn check_layers(
     stmts: &[Statement],
     layers: &IndexMap<&str, &LayerStyle>,
     parent: &str,
@@ -285,7 +407,7 @@ impl Circuit {
     pub(super) fn preamble(
         &self,
         names: &HashSet<String>,
-        annotations: &[serde_json::Value],
+        annotations: &[EmittedAnnotation],
     ) -> Result<String> {
         let mut classes = IndexMap::new();
         let mut groups = IndexMap::new();
@@ -372,7 +494,7 @@ pub enum TestKind {
 pub enum TestParam {
     Signed(i64),
     Unsigned(u64),
-    Real(f64),
+    Real(#[serde(deserialize_with = "real")] f64),
     Text(String),
     List(Vec<TestParam>),
     Map(std::collections::BTreeMap<String, TestParam>),

@@ -19,7 +19,7 @@ def run(data, *args):
 
 
 for worker in ('circt-host', 'circt-host-import', 'circt-worker'):
-    assert run(b'', workers / worker, '--circtio-protocol') == f'{worker} 1\n'.encode()
+    assert run(b'', workers / worker, '--circtio-protocol') == f'{worker} 2\n'.encode()
 
 
 def command(data, name, *args, fail=None):

@@ -2,7 +2,7 @@
 //! values by type and operands, not by source location or signal alias.
 use super::design::*;
 use crate::RELEASE;
-use circt_builder::{Direction, Expr, Id, Module, ResetKind, Statement};
+use circt_projection::{Direction, Expr, Id, Module, ResetKind, Statement};
 use indexmap::IndexSet;
 use num_bigint::BigUint;
 use serde_json::{Map, Value};

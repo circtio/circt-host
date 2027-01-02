@@ -19,7 +19,7 @@ fn binary(name: &str) -> Option<&'static str> {
         "comb.mods" => "mods",
         "comb.and" => "&",
         "comb.or" => "|",
-        "comb.xor" => "^",
+        "comb.xor" | "arith.xori" => "^",
         "comb.shl" => "<<",
         "comb.shru" => ">>",
         "comb.shrs" => ">>>",
@@ -47,11 +47,13 @@ impl<'a> Frame<'a> {
         while let Some(action) = pending.pop() {
             match action {
                 Action::Need(key) => {
-                    if self.here.values.contains_key(&key) {
-                        continue;
-                    }
+                    // A previous hold arm may have allocated a temporary
+                    // wire. Validate every back edge before using that wire.
                     if let Some(at) = path.get_index_of(&key) {
                         self.feedback(&path, at)?;
+                        continue;
+                    }
+                    if self.here.values.contains_key(&key) {
                         continue;
                     }
                     let args = match key {
@@ -140,28 +142,64 @@ impl<'a> Frame<'a> {
         if matches!(path.get_index(at).map(|(k, _)| k), Some(Key::Slice(..))) {
             return Err(self.unsupported(op, "combinational cycle through slice"));
         }
+        if op.output()?.depth > 0 {
+            return Err(self.unsupported(op, "combinational cycle through aggregate"));
+        }
         let scalar = cycle.iter().all(|(_, edge)| edge.results[0].width == 1);
         let (mut mux, mut and, mut or) = (false, false, false);
+        let mut input_gate = false;
         for (i, (_, edge)) in cycle.iter().enumerate() {
+            let (next_id, next) = cycle[(i + 1) % cycle.len()];
             match edge.name.as_str() {
                 "comb.mux" => {
-                    if edge.operands[0] == cycle[(i + 1) % cycle.len()].0 {
+                    if edge.operands[0] == next_id {
                         return Err(self.unsupported(edge, "combinational cycle through selector"));
                     }
                     mux = true;
                 }
-                "comb.and" if scalar => and = true,
-                "comb.or" if scalar => or = true,
+                // FIRRTL case optimization turns a mux tree into a dynamic
+                // read of a literal list of data values. Only the data
+                // edge of that exact pair can hold. Never follow an index.
+                "hw.array_get" => {
+                    if edge.operands[1] == next_id {
+                        return Err(self.unsupported(edge, "combinational cycle through selector"));
+                    }
+                    if edge.operands[0] != next_id
+                        || next.name != "hw.array_create"
+                        || next.operands.len() < 2
+                        || self
+                            .producer(edge.operands[1])
+                            .is_ok_and(|(_, index)| index.name == "hw.constant")
+                    {
+                        return Err(self.unsupported(edge, "combinational cycle through array"));
+                    }
+                    mux = true;
+                }
+                "hw.array_create"
+                    if cycle[(i + cycle.len() - 1) % cycle.len()].1.name == "hw.array_get" => {}
+                "comb.and" | "comb.or" if scalar => {
+                    and |= edge.name == "comb.and";
+                    or |= edge.name == "comb.or";
+                    // mux(set, 1, q) and mux(keep, q, 0) can fold into
+                    // single gates. Their independent control must be a
+                    // module input, never another copy of the held value.
+                    input_gate |= edge
+                        .operands
+                        .iter()
+                        .any(|id| !self.here.producers.contains_key(id));
+                }
                 "comb.concat" | "comb.extract" | "hw.wire" => (),
                 _ => return Err(self.unsupported(edge, "combinational cycle")),
             }
         }
-        if !(mux || (and && or)) {
+        if !(mux || input_gate || (and && or)) {
             return Err(self.unsupported(op, "combinational cycle"));
         }
-        let name = self.fresh(&format!("hold_{id}"));
-        let target = self.net(name, op.output()?.width);
-        self.here.bind(id, Data::Bit(target));
+        if !self.here.values.contains_key(&Key::Value(id)) {
+            let name = self.fresh(&format!("hold_{id}"));
+            let target = self.net(name, op.output()?.width);
+            self.here.bind(id, Data::Bit(target));
+        }
         Ok(())
     }
 
@@ -227,7 +265,9 @@ impl<'a> Frame<'a> {
             }
         }
         let expr = match op.name.as_str() {
-            "hw.constant" => self.literal(integer(op.attribute("value")?, width)?, width),
+            "hw.constant" | "arith.constant" => {
+                self.literal(integer(op.attribute("value")?, width)?, width)
+            }
             "hw.wire" => {
                 let name = self.storage(i, format!("wire_{}", result.id));
                 self.wire(name, args[0])
@@ -246,7 +286,8 @@ impl<'a> Frame<'a> {
                 let name = self.materialize(inv, &format!("inverted_clock_{}", result.id));
                 self.signal(1, name)
             }
-            "comb.mux" => self.mux(args[0], args[1], args[2]),
+            "arith.extui" => self.model.expr(Expr::Resize(width, args[0])),
+            "comb.mux" | "arith.select" => self.mux(args[0], args[1], args[2]),
             "comb.concat" => self.model.expr(Expr::Concat(width, args)),
             "comb.replicate" => {
                 let count = width

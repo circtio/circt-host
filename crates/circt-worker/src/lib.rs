@@ -9,7 +9,7 @@ use std::process::ExitCode;
 pub fn run(name: &str, dispatch: impl FnOnce(&[String], Vec<u8>) -> Result<Vec<u8>>) -> ExitCode {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args == ["--circtio-protocol"] {
-        println!("{name} 1");
+        println!("{name} 2");
         return ExitCode::SUCCESS;
     }
     if args.is_empty() {

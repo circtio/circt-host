@@ -5,15 +5,34 @@ use std::fmt::Write;
 
 // Selector chains remain references, including when they are connection sinks.
 // Shared results are materialized once, with a collision-safe symbol.
+#[derive(Clone, Copy)]
+enum Flow {
+    Input,
+    Output,
+    Duplex,
+}
+
+impl Flow {
+    fn flip(self) -> Self {
+        match self {
+            Self::Input => Self::Output,
+            Self::Output => Self::Input,
+            Self::Duplex => Self::Duplex,
+        }
+    }
+}
+
 #[derive(Clone)]
-struct Value {
+struct Value<'a> {
     text: String,
     reference: bool,
+    flow: Flow,
+    ty: Option<&'a Type>,
 }
 
 #[derive(Default)]
 struct Scope<'a> {
-    values: Vec<Value>,
+    values: Vec<Value<'a>>,
     names: HashSet<String>,
     reserved: HashSet<String>,
     uses: inline::Uses,
@@ -24,7 +43,7 @@ struct Scope<'a> {
 }
 
 impl<'a> Scope<'a> {
-    fn get(&self, id: Id) -> Result<&Value> {
+    fn get(&self, id: Id) -> Result<&Value<'a>> {
         self.values
             .get(id)
             .ok_or_else(|| format!("Missing or forward value {id}"))
@@ -50,6 +69,14 @@ impl<'a> Scope<'a> {
     // array indices must continue to see the pre-edge register value.
     fn write_target(&self, id: Id) -> Result<std::borrow::Cow<'_, str>> {
         let original = self.sink(id)?;
+        let value = self.get(id)?;
+        // A bulk connection may contain reversed leaves. FIRRTL checks
+        // mixed aggregate flows after expanding the connection.
+        if matches!(value.flow, Flow::Input)
+            && !matches!(value.ty, Some(Type::Bundle { .. } | Type::Vec { .. }))
+        {
+            return Err(format!("Cannot drive input or child output {original}"));
+        }
         let end = original.find(['.', '[']).unwrap_or(original.len());
         if let Some(next) = self.split_inputs.get(&original[..end]) {
             return Ok(format!("{next}{}", &original[end..]).into());
@@ -183,12 +210,15 @@ impl<'a> Scope<'a> {
         &mut self,
         op: &'a Operation,
         modules: &HashSet<String>,
+        interfaces: &'a IndexMap<String, Type>,
         out: &mut String,
         loc: &str,
         files: &mut IndexSet<String>,
     ) -> Result<()> {
         use Operation::*;
         let mut reference = true;
+        let mut flow = Flow::Duplex;
+        let mut ty = None;
         let text = match op {
             Choice {
                 name,
@@ -197,6 +227,8 @@ impl<'a> Scope<'a> {
                 choices,
             } => {
                 self.declare(name)?;
+                ty = interfaces.get(module);
+                flow = Flow::Input;
                 if !modules.contains(module) {
                     return Err(format!("Missing default module {module}"));
                 }
@@ -270,6 +302,8 @@ impl<'a> Scope<'a> {
                 inner.values.push(Value {
                     text: name.clone(),
                     reference: false,
+                    flow: Flow::Duplex,
+                    ty: None,
                 });
                 let mut region = String::new();
                 for item in items {
@@ -288,7 +322,14 @@ impl<'a> Scope<'a> {
                         return Err(format!("Unsupported statement in contract {name}"));
                     }
                     let line = location(files, &item.loc)?;
-                    inner.item(&item.operation, modules, &mut region, &line, files)?;
+                    inner.item(
+                        &item.operation,
+                        modules,
+                        interfaces,
+                        &mut region,
+                        &line,
+                        files,
+                    )?;
                 }
                 if region.is_empty() {
                     return Err(format!("Empty contract {name}"));
@@ -320,6 +361,12 @@ impl<'a> Scope<'a> {
             }
             Input { name, r#type } | Output { name, r#type } | Wire { name, r#type } => {
                 self.declare(name)?;
+                ty = Some(r#type);
+                flow = match op {
+                    Input { .. } => Flow::Input,
+                    Output { .. } => Flow::Output,
+                    _ => Flow::Duplex,
+                };
                 let kind = match op {
                     Input { .. } => "input",
                     Output { .. } => "output",
@@ -336,14 +383,18 @@ impl<'a> Scope<'a> {
                     r#type.render()?
                 )
                 .unwrap();
-                // Inputs can have flipped members. CIRCT checks direction on the selected leaf.
                 name.clone()
             }
             Reg {
                 r#type: Type::Bundle { .. } | Type::Vec { .. },
                 preset: Some(_),
                 ..
-            } => self.split_register(op, out, loc)?,
+            } => {
+                if let Reg { r#type, .. } = op {
+                    ty = Some(r#type);
+                }
+                self.split_register(op, out, loc)?
+            }
             Reg {
                 name,
                 r#type,
@@ -353,6 +404,7 @@ impl<'a> Scope<'a> {
                 ..
             } => {
                 self.declare(name)?;
+                ty = Some(r#type);
                 let ty = r#type.render()?;
                 let clk = self.source(*clock)?;
                 match (reset, init) {
@@ -372,8 +424,19 @@ impl<'a> Scope<'a> {
                 .unwrap();
                 name.clone()
             }
-            Instance { name, module } => {
+            Instance {
+                name,
+                module,
+                parameters,
+            } => {
                 self.declare(name)?;
+                if !parameters.is_empty() {
+                    return Err(format!(
+                        "Fixed parameter checks require an imported instance: {name}"
+                    ));
+                }
+                ty = interfaces.get(module);
+                flow = Flow::Input;
                 if !modules.contains(module.as_str()) {
                     return Err(format!("Missing definition {module} for {name}"));
                 }
@@ -387,17 +450,40 @@ impl<'a> Scope<'a> {
             Field { arg, name } => {
                 let base = self.get(*arg)?;
                 reference = base.reference;
+                flow = base.flow;
+                if let Some(base_ty) = base.ty {
+                    let Type::Bundle { fields } = base_ty else {
+                        return Err(format!("Expected a bundle for {}.{name}", base.text));
+                    };
+                    let field = fields
+                        .iter()
+                        .find(|field| field.name == *name)
+                        .ok_or_else(|| format!("Unknown field {}.{name}", base.text))?;
+                    ty = Some(&field.ty);
+                    if field.flip {
+                        flow = flow.flip();
+                    }
+                }
                 format!("{}.{}", base.text, field_name(name)?)
             }
-            At { arg, index } => {
+            At { arg, .. } | Index { arg, .. } => {
                 let base = self.get(*arg)?;
                 reference = base.reference;
-                format!("{}[{index}]", base.text)
-            }
-            Index { arg, by } => {
-                let base = self.get(*arg)?;
-                reference = base.reference;
-                format!("{}[{}]", base.text, self.source(*by)?)
+                flow = base.flow;
+                if let Some(base_ty) = base.ty {
+                    let Type::Vec { length, element } = base_ty else {
+                        return Err(format!("Expected a vector for {}", base.text));
+                    };
+                    if matches!(op, At { index, .. } if index >= length) {
+                        return Err(format!("Out-of-range vector index on {}", base.text));
+                    }
+                    ty = Some(element);
+                }
+                match op {
+                    At { index, .. } => format!("{}[{index}]", base.text),
+                    Index { by, .. } => format!("{}[{}]", base.text, self.source(*by)?),
+                    _ => unreachable!(),
+                }
             }
             Node { name, arg } => {
                 self.declare(name)?;
@@ -425,7 +511,12 @@ impl<'a> Scope<'a> {
                 }
             }
         };
-        self.values.push(Value { text, reference });
+        self.values.push(Value {
+            text,
+            reference,
+            flow,
+            ty,
+        });
         Ok(())
     }
 
@@ -599,6 +690,7 @@ impl Module {
         &self,
         top: &str,
         modules: &HashSet<String>,
+        interfaces: &IndexMap<String, Type>,
         out: &mut String,
         files: &mut IndexSet<String>,
     ) -> Result<()> {
@@ -670,7 +762,7 @@ impl Module {
                 &mut body
             };
             scope
-                .item(&item.operation, modules, target, &loc, files)
+                .item(&item.operation, modules, interfaces, target, &loc, files)
                 .map_err(|e| format!("value {id}{loc}: {e}"))?;
         }
         if let Some(external) = &self.external {

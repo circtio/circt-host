@@ -215,8 +215,8 @@ impl Body {
             }
         }
         for n in &self.nodes {
-            if (n.bits > circt_builder::MAX_WIDTH as usize && !n.flag("unpacked"))
-                || index(&n.fields["element_width"]) > circt_builder::MAX_WIDTH as usize
+            if (n.bits > circt_projection::MAX_WIDTH as usize && !n.flag("unpacked"))
+                || index(&n.fields["element_width"]) > circt_projection::MAX_WIDTH as usize
             {
                 return Err(n.error("Source value exceeds CIRCT integer width"));
             }

@@ -83,7 +83,8 @@ fn typed_memories_keep_ports_and_forwarding_explicit() {
     image["modules"][0]["items"][4]["initial"] = json!(vec!["239"; 16]);
     let built = build(image.clone()).unwrap();
     let text = built["firrtl"].as_str().unwrap();
-    assert_eq!(text.matches("circt_rb_preset_v1_8_ef").count(), 16);
+    assert!(text.contains(&format!("circt_rb_preset_v1_128_{}", "ef".repeat(16))));
+    assert_eq!(text.matches("circt_rb_preset_v1_").count(), 1);
     assert!(text.contains("bank[addr]"));
     for words in [
         json!([]),

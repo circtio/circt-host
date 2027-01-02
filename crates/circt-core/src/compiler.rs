@@ -8,8 +8,7 @@ use std::collections::HashMap;
 pub enum Input<'a> {
     Mlir(&'a [u8]),
     Firrtl(&'a str),
-    Builder(builder::Circuit),
-    Typed(builder::typed::Circuit),
+    Typed(builder::Circuit),
 }
 impl Context {
     pub fn compile(
@@ -28,18 +27,14 @@ impl Context {
             Input::Firrtl(data) => Design::from_firrtl(&self.tools, data, top, allow_latches),
             Input::Typed(circuit) => {
                 if allow_latches {
-                    return Err("Typed designs require explicit state".into());
+                    return Err("Declare latches in the typed module annotations".into());
                 }
-                let generated = circuit.emit()?;
-                Design::from_firrtl(&self.tools, &generated.firrtl, top, false)
-            }
-            Input::Builder(circuit) => {
                 let generated = circuit.emit()?;
                 Design::from_firrtl(
                     &self.tools,
                     &generated.firrtl,
                     top,
-                    allow_latches || !generated.latches.is_empty(),
+                    !generated.latches.is_empty(),
                 )
             }
         }

@@ -1,6 +1,6 @@
 //! LLHD normalization is shared by direct imports, command-line conversion,
 //! ARC preparation and native model compilation.
-use super::{Result, Toolchain};
+use super::{stubs, Result, Toolchain};
 use serde::Deserialize;
 use serde_json::Value;
 use std::fs;
@@ -44,12 +44,15 @@ struct Request {
     path: PathBuf,
     #[serde(default)]
     wired_or: Vec<String>,
+    #[serde(default)]
+    stub_modules: Vec<stubs::Stub>,
 }
 
 pub(super) fn request(tools: &Toolchain, input: Value) -> Result<Value> {
     let req: Request =
         serde_json::from_value(input).map_err(|e| format!("Invalid normalization request: {e}"))?;
-    let normalized = normalize(tools, &req.path, &req.wired_or)?;
+    let input = read(tools, &req.path)?;
+    let normalized = normalize_input(tools, &req.path, input, &req.wired_or, &req.stub_modules)?;
     serde_json::to_value(normalized).map_err(|e| e.to_string())
 }
 
@@ -89,7 +92,28 @@ pub fn normalize(
     normalize_text(tools, path, original, wired_or)
 }
 
-pub(super) fn normalize_text(
+pub(super) fn normalize_input(
+    tools: &Toolchain,
+    path: &Path,
+    input: String,
+    wired_or: &[String],
+    stub_modules: &[stubs::Stub],
+) -> Result<(String, Vec<String>)> {
+    if stub_modules.is_empty() {
+        return normalize_text(tools, path, input, wired_or);
+    }
+
+    // Remove unsupported bodies before asking LLHD to lower them. Downstream
+    // passes read a file, so stage this exact checked input away from the source.
+    let stubbed = stubs::apply(tools, &input, stub_modules)?;
+    let tmp = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
+    super::write(tmp.path(), &stubbed)?;
+    let (text, mut passes) = normalize_text(tools, tmp.path(), stubbed, wired_or)?;
+    passes.insert(0, "stub-modules".into());
+    Ok((text, passes))
+}
+
+fn normalize_text(
     tools: &Toolchain,
     path: &Path,
     input: String,

@@ -1,7 +1,7 @@
 //! Keep functional aggregate updates in a DAG. Reading takes the value before
 //! the clock edge. Writing visits base-to-result order and merges path enables.
 use super::*;
-use circt_builder::{Memory, Write};
+use circt_projection::{Memory, Write};
 use indexmap::IndexSet;
 use num_bigint::BigInt;
 use std::sync::Arc;

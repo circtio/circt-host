@@ -116,6 +116,31 @@ fn flags_can_be_replaced_without_duplicates() {
 }
 
 #[test]
+fn native_import_applies_structured_stubs_without_rewriting_the_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.mlir");
+    fs::write(&path, PASSTHROUGH).unwrap();
+    let normalize = |stubs| {
+        rtl::request(
+            &tools(),
+            "rtl.normalize",
+            json!({
+                "path":path,"wired_or":[],"stub_modules":stubs
+            }),
+        )
+    };
+    let plain = normalize(json!([])).unwrap();
+    assert_eq!(plain, json!([PASSTHROUGH, []]));
+    let stubbed = normalize(json!([{"module":"Pass","outputs":{"o":{"const":29}}}])).unwrap();
+    assert_eq!(stubbed[1], json!(["stub-modules"]));
+    assert!(stubbed[0].as_str().unwrap().contains("hw.constant 29 : i8"));
+    let named = normalize(json!(["Pass"])).unwrap();
+    assert!(named[0].as_str().unwrap().contains("hw.constant 0 : i8"));
+    assert!(normalize(json!(["Unknown"])).is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), PASSTHROUGH);
+}
+
+#[test]
 fn arc_preparation_records_stages_and_applies_typed_stubs() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("a.mlir");
@@ -246,4 +271,63 @@ fn existing_linked_outputs_cannot_replace_original_sources() {
     assert!(rtl::request(&tools(), "rtl.arc-command", bad)
         .unwrap_err()
         .contains("inside"));
+}
+
+#[test]
+fn a_single_array_writer_can_hold_its_own_probe() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mem.mlir");
+    let source = r#"
+      hw.module @Mem(in %clk : i1, in %idx : i1, in %d : i8, in %we : i1, out q : i8) {
+        %z = hw.aggregate_constant [0 : i8, 0 : i8] : !hw.array<2xi8>
+        %t = llhd.constant_time <0ns, 0d, 1e>
+        %clock = seq.to_clock %clk
+        %mem = llhd.sig %z : <!hw.array<2xi8>>
+        llhd.drv %mem, %z after %t : !hw.array<2xi8>
+        %probe = llhd.prb %mem : !hw.array<2xi8>
+        %read = hw.array_get %probe[%idx] : !hw.array<2xi8>, i1
+        %update = hw.array_inject %probe[%idx], %d : !hw.array<2xi8>, i1
+        %next = comb.mux %we, %update, %probe : !hw.array<2xi8>
+        %reg = seq.firreg %next clock %clock : !hw.array<2xi8>
+        llhd.drv %mem, %reg after %t : !hw.array<2xi8>
+        hw.output %read : i8
+      }"#;
+    let normalize = |source: &str| {
+        fs::write(&path, source).unwrap();
+        rtl::normalize(&tools(), &path, &[])
+    };
+    let (text, _) = normalize(source).unwrap();
+    assert!(text.contains("seq.firmem.write_port"));
+    assert!(text.contains("seq.firmem.read_port"));
+    assert!(!text.contains("llhd."));
+    let invalid = source.replace("%update, %probe", "%update, %z");
+    assert!(normalize(&invalid).is_err());
+}
+
+#[test]
+fn only_single_delta_aliases_can_become_zero_time_wires() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("delay.mlir");
+    for (time, legal) in [
+        ("0s, 1d, 0e", true),
+        ("0s, 0d, 1e", true),
+        ("0s, 2d, 0e", false),
+        ("1ns, 0d, 0e", false),
+    ] {
+        let source = format!(
+            "hw.module @Delay(in %a: i8, out y: i8) {{
+               %value = llhd.delay %a by <{time}> : i8
+               hw.output %value : i8
+             }}"
+        );
+        fs::write(&path, source).unwrap();
+        let result = rtl::normalize(&tools(), &path, &[]);
+        if legal {
+            let (text, _) = result.unwrap();
+            assert!(text.contains("hw.output %a : i8"), "{text}");
+            assert!(!text.contains("llhd."), "{text}");
+        } else {
+            assert!(result.is_err(), "accepted {time}");
+        }
+    }
 }

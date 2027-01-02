@@ -21,6 +21,7 @@ fn resolve_module(module: Op<'_>, buses: &HashSet<&str>) -> Result<()> {
     let mut signals = Vec::new();
     let mut initializers = Vec::new();
     let mut times = Vec::new();
+    let mut aliases = Vec::new();
     // MLIR use lists are unordered. Index write operations in declaration
     // order but defer reading their operands until forwarded probes resolve.
     let mut writers: HashMap<_, Vec<_>> = HashMap::new();
@@ -29,6 +30,7 @@ fn resolve_module(module: Op<'_>, buses: &HashSet<&str>) -> Result<()> {
         match op.kind() {
             "llhd.sig" => signals.push(op),
             "llhd.constant_time" => times.push(op),
+            "llhd.delay" => aliases.push(op),
             "llhd.drv" if op.operand_count() == 3 => {
                 writers.entry(op.operand(0)).or_default().push(op)
             }
@@ -41,6 +43,18 @@ fn resolve_module(module: Op<'_>, buses: &HashSet<&str>) -> Result<()> {
             }
             _ => {}
         }
+    }
+    // Sig2Reg materializes a directly driven probe as an llhd.delay.
+    // Resolve it before following the writers so their inputs stay in SSA.
+    for alias in aliases {
+        if !immediate(alias.require("delay")?) {
+            return Err(format!("{symbol}: delayed driver at {}", alias.location()));
+        }
+        if alias.result() == alias.operand(0) {
+            return Err(format!("{symbol}: cyclic delay at {}", alias.location()));
+        }
+        alias.result().replace(alias.operand(0));
+        alias.erase()?;
     }
     while !signals.is_empty() {
         let count = signals.len();

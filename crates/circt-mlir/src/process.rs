@@ -81,11 +81,7 @@ fn conditional_drives(rw: Rewriter<'_>) -> Result<Vec<Op<'_>>> {
             .producer()
             .expect("verified constant time")
             .require("value")?;
-        if !unsafe {
-            llhdAttrIsATimeAttr(time)
-                && llhdTimeAttrGetSeconds(time) == 0
-                && llhdTimeAttrGetDelta(time).saturating_add(llhdTimeAttrGetEpsilon(time)) <= 1
-        } {
+        if !immediate(time) {
             return Err(rw.error("delayed driver"));
         }
         drives.push(op);

@@ -1,6 +1,6 @@
 //! Compile a typed adder, replay its annotated FIRRTL, and plug in a custom
 //! exporter without shelling out to a language frontend or changing the core.
-use circt_core::builder::{Circuit, Direction, Expr, Module};
+use circt_core::builder::{Circuit, Module, Operation, Type};
 use circt_core::{Backend, Build, Context, Design, Input, Recipe, LOWERING};
 use std::path::Path;
 use std::{env, fs};
@@ -41,16 +41,29 @@ impl Backend for SystemVerilog {
 fn main() -> Result<(), String> {
     let ctx = Context::new(env::var_os("CIRCT_HOST_BIN").ok_or("Set CIRCT_HOST_BIN")?);
     let mut adder = Module::new("ByteAdder");
-    adder.port("a", Direction::In, 8);
-    adder.port("b", Direction::In, 8);
-    adder.port("sum", Direction::Out, 9);
-    let a = adder.expr(Expr::Signal(8, "a".into()));
-    let b = adder.expr(Expr::Signal(8, "b".into()));
-    let sum = adder.infix("+", a, b)?;
-    adder.connect("sum", sum);
+    let byte = Type::Uint { width: Some(8) };
+    let a = adder.item(Operation::Input {
+        name: "a".into(),
+        r#type: byte.clone(),
+    });
+    let b = adder.item(Operation::Input {
+        name: "b".into(),
+        r#type: byte,
+    });
+    let q = adder.item(Operation::Output {
+        name: "sum".into(),
+        r#type: Type::Uint { width: None },
+    });
+    let sum = adder.item(Operation::Prim {
+        name: "add".into(),
+        args: vec![a, b],
+        params: vec![],
+        signed: false,
+    });
+    adder.connect(q, sum);
 
     let circuit = Circuit::new("ByteAdder", vec![adder]);
-    let design = ctx.compile(Input::Builder(circuit), None, false)?;
+    let design = ctx.compile(Input::Typed(circuit), None, false)?;
     let replay = ctx.compile(Input::Firrtl(design.firrtl().unwrap()), None, false)?;
     assert_eq!(replay.bytecode(), design.bytecode());
     assert_eq!(design.interface()[2].width, 9);

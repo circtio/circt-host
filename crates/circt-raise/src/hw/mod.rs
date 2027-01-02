@@ -4,7 +4,7 @@
 mod sequential;
 
 use crate::Result;
-use circt_builder::{Assignment, Binding, Direction, Expr, Id, Module, Net, Width};
+use circt_projection::{Assignment, Binding, Direction, Expr, Id, Module, Net, Width};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};

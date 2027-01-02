@@ -1,7 +1,7 @@
 use super::{
     command, identifier, mask, unsupported, wrapper, write, Design, Map, Result, Toolchain, Value,
 };
-use circt_builder::{Expr, ResetKind};
+use circt_projection::{Expr, ResetKind};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::fmt::Write;

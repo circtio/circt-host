@@ -22,7 +22,7 @@ static char *query(uint64_t design, const char *op, const char *data, size_t *le
   return bytes(result, len);
 }
 
-/* v2 uses the same ABI and tagged input kind. Width inference happens
+/* Width inference happens
    during compilation, so the caller can leave the output unsized. */
 static void typed_adder(uint64_t ctx) {
   const char *batch =
@@ -53,11 +53,13 @@ static void typed_adder(uint64_t ctx) {
 int main(int argc, char **argv) {
   assert(argc == 2);
   const char *batch =
-      "{\"top\":\"Plus\",\"modules\":[{\"name\":\"Plus\","
-      "\"ports\":[{\"name\":\"d\",\"direction\":\"in\",\"width\":8},"
-      "{\"name\":\"q\",\"direction\":\"out\",\"width\":8}],"
-      "\"exprs\":[{\"signal\":[8,\"d\"]},{\"literal\":[8,\"1\"]},"
-      "{\"binary\":[8,\"+\",0,1]}],\"assigns\":[{\"target\":\"q\",\"expr\":2}]}]}";
+      "{\"format\":\"circt.construction.v2\",\"top\":\"Plus\","
+      "\"modules\":[{\"name\":\"Plus\",\"items\":["
+      "{\"op\":\"input\",\"name\":\"d\",\"type\":{\"kind\":\"uint\",\"width\":8}},"
+      "{\"op\":\"output\",\"name\":\"q\",\"type\":{\"kind\":\"uint\",\"width\":8}},"
+      "{\"op\":\"literal\",\"type\":{\"kind\":\"uint\",\"width\":8},\"value\":\"1\"},"
+      "{\"op\":\"prim\",\"name\":\"add_wrap\",\"args\":[0,2]}],"
+      "\"body\":[{\"op\":\"connect\",\"dst\":1,\"src\":3}]}]}";
   uint64_t ctx = circtio_context_create((const uint8_t *)argv[1], strlen(argv[1]));
   assert(ctx);
   typed_adder(ctx);

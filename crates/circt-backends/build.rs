@@ -46,6 +46,8 @@ fn main() {
         "src",
         "../circt-builder/Cargo.toml",
         "../circt-builder/src",
+        "../circt-projection/Cargo.toml",
+        "../circt-projection/src",
         "../circt-sys/Cargo.toml",
         "../circt-sys/build.rs",
         "../circt-sys/wrapper.h",

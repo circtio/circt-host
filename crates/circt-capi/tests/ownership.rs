@@ -38,9 +38,10 @@ fn independent_replies_survive_release() {
             .map(|n| {
                 scope.spawn(move || {
                     let name = format!("Part{n}");
-                    let payload =
-                        serde_json::json!({"top":0,"modules":[{"name":name}]}).to_string();
-                    request(context, "specialize", payload.as_bytes())
+                    let payload = serde_json::json!({"format":"circt.construction.v2","top":name,
+                            "modules":[{"name":name,"items":[]}]})
+                    .to_string();
+                    request(context, "build", payload.as_bytes())
                 })
             })
             .collect::<Vec<_>>();
@@ -54,7 +55,10 @@ fn independent_replies_survive_release() {
     for (n, id) in replies.into_iter().enumerate() {
         assert_eq!(circtio_result_status(id), 0);
         let answer: serde_json::Value = serde_json::from_slice(&result(id)).unwrap();
-        assert_eq!(answer["names"][0], format!("Part{n}"));
+        assert!(answer["firrtl"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("circuit Part{n}:")));
         assert_eq!(circtio_result_status(id), -1);
     }
 }

@@ -29,6 +29,16 @@ pub(crate) fn identifier(id: MlirIdentifier) -> Vec<u8> {
     unsafe { bytes(mlirIdentifierStr(id)).to_owned() }
 }
 
+/// Synthesizable LLHD can schedule an event in the current slot or one
+/// zero-time scheduling step later. Never discard a physical delay.
+pub(crate) fn immediate(time: MlirAttribute) -> bool {
+    unsafe {
+        llhdAttrIsATimeAttr(time)
+            && llhdTimeAttrGetSeconds(time) == 0
+            && llhdTimeAttrGetDelta(time).saturating_add(llhdTimeAttrGetEpsilon(time)) <= 1
+    }
+}
+
 pub(crate) fn attribute(attr: MlirAttribute) -> Vec<u8> {
     unsafe {
         if mlirAttributeIsAString(attr) {

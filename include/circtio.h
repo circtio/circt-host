@@ -9,7 +9,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 
-#define CIRCTIO_ABI 1
+#define CIRCTIO_ABI 2
 
 #define CIRCTIO_MLIR 1
 
@@ -26,15 +26,6 @@ extern "C" {
 uint32_t circtio_abi_version(void);
 
 /*
- Infer the result width of an infix operator in a frontend generator.
- Returns zero on invalid widths, overflow or an unsupported operator.
- This call requires neither a context nor an installed CIRCT toolchain.
- # Safety
- The operator bytes must remain readable and immutable until this call returns.
- */
-uint32_t circtio_infix_width(const uint8_t *op, size_t len, uint32_t left, uint32_t right);
-
-/*
  Create a compiler context given an absolute UTF-8 directory containing
  the worker executables. Invalid arguments return 0.
  # Safety
@@ -44,7 +35,7 @@ uint64_t circtio_context_create(const uint8_t *dir, size_t len);
 
 /*
  Compile one design. The format is CIRCTIO_MLIR (assembly or bytecode),
- CIRCTIO_FIRRTL or CIRCTIO_BUILDER (a complete construction batch).
+ CIRCTIO_FIRRTL or CIRCTIO_BUILDER (a complete circt.construction.v2 circuit).
  Pass an empty top to select the declared or unambiguous root. Flags may
  include CIRCTIO_ALLOW_LATCHES for explicitly checked FIRRTL feedback.
  A nonzero handle is an immutable design on success or diagnostics on

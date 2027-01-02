@@ -167,3 +167,87 @@ circuit Bulk:
         assert_eq!(origin["line"], line, "{pin}");
     }
 }
+
+#[test]
+fn an_indexed_case_can_hold_a_data_arm() {
+    // FIRRTL can fold a case mux on a latch into array_create + array_get.
+    // In HW array syntax the rightmost operand is at index zero.
+    let source = br#"hw.module @Fuse(in %rid: i2, in %rst_n: i1, in %d: i9, out q: i9) {
+      %zero = hw.constant 0 : i9
+      %hold = comb.mux %rst_n, %selected, %zero : i9
+      %cases = hw.array_create %hold, %hold, %d, %hold : i9
+      %selected = hw.array_get %cases[%rid] : !hw.array<4xi9>, i2
+      hw.output %selected : i9
+    }"#;
+    let design = Design::from_mlir(&host(), source, None).unwrap();
+    design.validate_latches().unwrap();
+    assert!(design.flat("").is_ok());
+}
+
+#[test]
+fn a_legal_data_arm_cannot_hide_a_selector_or_inverted_cycle() {
+    let programs = [
+        r#"%cases = hw.array_create %selected, %d, %d, %d : i2
+           %selected = hw.array_get %cases[%selected] : !hw.array<4xi2>, i2"#,
+        r#"%inverted = comb.xor %selected, %d : i2
+           %cases = hw.array_create %selected, %d, %d, %inverted : i2
+           %selected = hw.array_get %cases[%rid] : !hw.array<4xi2>, i2"#,
+        r#"%inverted = comb.xor %selected, %d : i2
+           %selected = comb.mux %en, %selected, %inverted : i2"#,
+    ];
+    for body in programs {
+        let source = format!(
+            "hw.module @Bad(in %en: i1, in %rid: i2, in %d: i2, out q: i2) {{
+          {body}
+          hw.output %selected : i2
+        }}"
+        );
+        let design = Design::from_mlir(&host(), source.as_bytes(), None).unwrap();
+        let error = design.validate_latches().expect_err(body);
+        assert!(error.contains("combinational cycle"), "{body}: {error}");
+    }
+}
+
+#[test]
+fn integer_arithmetic_on_verified_hw_inputs_preserves_local_casts() {
+    let src = br#"
+        hw.module @Extend(in %a: i4, in %sel: i1, out y: i12) {
+          %zero = arith.constant 0 : i4
+          %flipped = arith.xori %a, %zero : i4
+          %chosen = arith.select %sel, %flipped, %zero : i4
+          %wide = arith.extui %chosen : i4 to i8
+          %word = comb.concat %a, %wide : i4, i8
+          hw.output %word : i12
+        }
+    "#;
+    let design = Design::from_mlir(&host(), src, None).unwrap();
+    let module = design.flat("").unwrap();
+    assert_eq!(module.assigns[0].target, "y");
+    assert!(module
+        .exprs
+        .iter()
+        .any(|expr| matches!(expr, circt_projection::Expr::Resize(8, _))));
+    design.local_modules().unwrap();
+}
+
+#[test]
+fn folded_one_bit_set_and_clear_require_an_independent_input() {
+    let tools = host();
+    for (gate, operands, width, valid) in [
+        ("or", "%enable, %q", 1, true),
+        ("and", "%q, %enable", 1, true),
+        ("or", "%q, %q", 1, false),
+        ("and", "%q, %q", 1, false),
+        ("xor", "%enable, %q", 1, false),
+        ("or", "%enable, %q", 2, false),
+    ] {
+        let source = format!(
+            "hw.module @Hold(in %enable: i{width}, out out: i{width}) {{
+               %q = comb.{gate} {operands} : i{width}
+               hw.output %q : i{width}
+             }}"
+        );
+        let design = Design::from_mlir(&tools, source.as_bytes(), None).unwrap();
+        assert_eq!(design.validate_latches().is_ok(), valid, "{source}");
+    }
+}

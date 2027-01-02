@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, OnceLock};
 
-pub const CIRCTIO_ABI: u32 = 1;
+pub const CIRCTIO_ABI: u32 = 2;
 pub const CIRCTIO_MLIR: u32 = 1;
 pub const CIRCTIO_FIRRTL: u32 = 2;
 pub const CIRCTIO_BUILDER: u32 = 3;
@@ -77,24 +77,6 @@ pub extern "C" fn circtio_abi_version() -> u32 {
     CIRCTIO_ABI
 }
 
-/// Infer the result width of an infix operator in a frontend generator.
-/// Returns zero on invalid widths, overflow or an unsupported operator.
-/// This call requires neither a context nor an installed CIRCT toolchain.
-/// # Safety
-/// The operator bytes must remain readable and immutable until this call returns.
-#[no_mangle]
-pub unsafe extern "C" fn circtio_infix_width(
-    op: *const u8,
-    len: usize,
-    left: u32,
-    right: u32,
-) -> u32 {
-    let Some(name) = (unsafe { input(op, len) }).and_then(|s| std::str::from_utf8(s).ok()) else {
-        return 0;
-    };
-    circt_core::builder::infix_width(name, left, right).unwrap_or(0)
-}
-
 /// Create a compiler context given an absolute UTF-8 directory containing
 /// the worker executables. Invalid arguments return 0.
 /// # Safety
@@ -111,7 +93,7 @@ pub unsafe extern "C" fn circtio_context_create(dir: *const u8, len: usize) -> u
 }
 
 /// Compile one design. The format is CIRCTIO_MLIR (assembly or bytecode),
-/// CIRCTIO_FIRRTL or CIRCTIO_BUILDER (a complete construction batch).
+/// CIRCTIO_FIRRTL or CIRCTIO_BUILDER (a complete circt.construction.v2 circuit).
 /// Pass an empty top to select the declared or unambiguous root. Flags may
 /// include CIRCTIO_ALLOW_LATCHES for explicitly checked FIRRTL feedback.
 /// A nonzero handle is an immutable design on success or diagnostics on
@@ -145,15 +127,10 @@ pub unsafe extern "C" fn circtio_compile(
         let source = match format {
             CIRCTIO_MLIR => Input::Mlir(data),
             CIRCTIO_FIRRTL => Input::Firrtl(std::str::from_utf8(data).map_err(|e| e.to_string())?),
-            CIRCTIO_BUILDER => {
-                let invalid = |e| format!("Invalid hardware construction: {e}");
-                let graph: serde_json::Value = serde_json::from_slice(data).map_err(invalid)?;
-                if graph.get("format").is_some() {
-                    Input::Typed(serde_json::from_value(graph).map_err(invalid)?)
-                } else {
-                    Input::Builder(serde_json::from_value(graph).map_err(invalid)?)
-                }
-            }
+            CIRCTIO_BUILDER => Input::Typed(
+                serde_json::from_slice(data)
+                    .map_err(|e| format!("Invalid typed construction: {e}"))?,
+            ),
             _ => return Err("Unknown compiler input format".to_owned()),
         };
         context.compile(

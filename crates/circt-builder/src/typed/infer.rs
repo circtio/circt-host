@@ -2,7 +2,6 @@
 //! Propagate only constraints needed at that boundary. Leave internal widths,
 //! reset inference and connection legality to the FIRRTL compiler.
 use super::*;
-use std::collections::HashMap;
 
 impl Type {
     fn width(&self) -> Option<u32> {
@@ -117,7 +116,7 @@ impl Operation {
         }
     }
 
-    fn infer(&self, types: &[Option<Type>], interfaces: &HashMap<String, Type>) -> Option<Type> {
+    fn infer(&self, types: &[Option<Type>], interfaces: &IndexMap<String, Type>) -> Option<Type> {
         let at = |i: &Id| types.get(*i)?.as_ref();
         match self {
             Self::Literal { r#type, value } if r#type.width().is_none() => {
@@ -229,7 +228,7 @@ fn drivers(body: &[Statement], edges: &mut Vec<(Id, Id)>) {
 }
 
 impl Module {
-    fn infer_types(&self, interfaces: &HashMap<String, Type>) -> Result<Vec<Option<Type>>> {
+    fn infer_types(&self, interfaces: &IndexMap<String, Type>) -> Result<Vec<Option<Type>>> {
         let mut types = Vec::with_capacity(self.items.len());
         let mut edges = vec![];
         for (i, item) in self.items.iter().enumerate() {
@@ -264,7 +263,7 @@ impl Module {
 
     pub(super) fn infer(
         &mut self,
-        interfaces: &mut HashMap<String, Type>,
+        interfaces: &mut IndexMap<String, Type>,
         public: bool,
     ) -> Result<()> {
         // A fully sized graph needs no transient copy of the type of

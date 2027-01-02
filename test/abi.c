@@ -7,15 +7,7 @@
 #include "circtio.h"
 int main(int argc, char **argv) {
   assert(argc == 2);
-  assert(circtio_abi_version() == 1);
-  /* A generator can inspect widths before creating a compiler context. */
-  assert(circtio_infix_width((const uint8_t *)"+", 1, 8, 8) == 9);
-  assert(circtio_infix_width((const uint8_t *)"*", 1, 8, 3) == 11);
-  assert(circtio_infix_width((const uint8_t *)"slt", 3, 12, 2) == 1);
-  assert(circtio_infix_width((const uint8_t *)"+", 1, 0, 8) == 0);
-  assert(circtio_infix_width((const uint8_t *)"+", 1, 0xffffff, 8) == 0);
-  assert(circtio_infix_width((const uint8_t *)"?", 1, 1, 1) == 0);
-  assert(circtio_infix_width(NULL, 1, 8, 8) == 0);
+  assert(circtio_abi_version() == 2 && CIRCTIO_ABI == 2);
   uint64_t c = circtio_context_create((const uint8_t *)argv[1], strlen(argv[1]));
   assert(c != 0);
   const char *caps = "capabilities";
@@ -23,9 +15,16 @@ int main(int argc, char **argv) {
   assert(circtio_result_status(features) == 0);
   uint8_t json[256] = {0};
   assert(circtio_result_copy(features, json, sizeof(json) - 1) > 0);
-  assert(strstr((char *)json, "\"protocol\":1"));
+  assert(strstr((char *)json, "\"protocol\":2"));
   assert(circtio_release(features));
   const char *op = "build";
+  const char *unversioned = "{\"top\":\"Old\",\"modules\":[{\"name\":\"Old\"}]}";
+  uint64_t rejected = circtio_request(c, (const uint8_t *)op, strlen(op),
+                                       (const uint8_t *)unversioned, strlen(unversioned));
+  assert(rejected && circtio_result_status(rejected) != 0 && circtio_release(rejected));
+  rejected = circtio_compile(c, CIRCTIO_BUILDER, (const uint8_t *)unversioned,
+                             strlen(unversioned), NULL, 0, 0);
+  assert(rejected && circtio_result_status(rejected) != 0 && circtio_release(rejected));
   const char *bad = "{";
   uint64_t r = circtio_request(c, (const uint8_t *)op, strlen(op),
                                 (const uint8_t *)bad, strlen(bad));

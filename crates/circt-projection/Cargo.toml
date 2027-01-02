@@ -1,0 +1,12 @@
+[package]
+name = "circt-projection"
+description = "Indexed HW projection shared by CIRCT import and runtime consumers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+indexmap.workspace = true

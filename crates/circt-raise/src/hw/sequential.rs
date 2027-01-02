@@ -1,7 +1,7 @@
 //! Reconstruct single next-value expressions for conditional updates.
 //! A missing branch holds the prior value, never a synthesized reset.
 use super::{Group, Hints, Result};
-use circt_builder::{Expr, Id, Module, Process, Statement, Width};
+use circt_projection::{Expr, Id, Module, Process, Statement, Width};
 use indexmap::{IndexMap, IndexSet};
 use num_bigint::BigInt;
 use std::collections::HashMap;
@@ -123,7 +123,7 @@ impl<'a> Updates<'a> {
                         continue;
                     }
                 }
-                Expr::Binary(_, op, a, b) | Expr::Infix(_, op, a, b) if op == "&" || op == "|" => {
+                Expr::Binary(_, op, a, b) if op == "&" || op == "|" => {
                     let (Some(left), Some(right)) = (cache.get(a), cache.get(b)) else {
                         stack.extend([id, *b, *a]);
                         continue;
@@ -178,9 +178,7 @@ impl<'a> Updates<'a> {
         match self.expr(id) {
             Expr::Mux(bits, cond, a, b) => {
                 let mut guard = *cond;
-                if let Expr::Binary(1, op, left, right) | Expr::Infix(1, op, left, right) =
-                    self.expr(guard)
-                {
+                if let Expr::Binary(1, op, left, right) = self.expr(guard) {
                     if op == "^" {
                         let (value, mask) = if matches!(self.expr(*left), Expr::Literal(..)) {
                             (*right, *left)
@@ -210,9 +208,7 @@ impl<'a> Updates<'a> {
                     }
                 }
             }
-            Expr::Binary(_, op, left, right) | Expr::Infix(_, op, left, right)
-                if active_low && op == "&" =>
-            {
+            Expr::Binary(_, op, left, right) if active_low && op == "&" => {
                 if self.signal(*left, reset) {
                     return Ok(*right);
                 }

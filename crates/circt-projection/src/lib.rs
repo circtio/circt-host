@@ -1,6 +1,6 @@
-//! Hardware construction is local to one module. Operands are indices into
-//! the module's expression arena. A value references earlier expressions,
-//! whereas a named signal can refer forward (including register feedback).
+//! A projection of already lowered hardware. The simulator and the
+//! editable-source importer consume its indexed values. This representation
+//! carries no generator operations and cannot produce FIRRTL.
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
@@ -68,22 +68,17 @@ impl Module {
         self.assigns.last_mut().unwrap()
     }
 
-    /// Validate the shared expression graph and every root before indexing
-    /// it. Independent of the target dialect and of any FIRRTL rewrites.
+    /// Validate an incoming projection before indexing the arena for raising.
     pub fn validate_expressions(&self) -> Result<(), String> {
         let mut stack = Vec::new();
         for (index, expr) in self.exprs.iter().enumerate() {
             if !valid_width(expr.width()) {
-                return Err(format!("Invalid FIRRTL expression width {}", expr.width()));
+                return Err(format!(
+                    "Invalid projected expression width {}",
+                    expr.width()
+                ));
             }
-            if let Expr::Case(_, selector, arms, default) = expr {
-                // Even a case with no labels can reference an invalid selector.
-                stack.push(*selector);
-                stack.extend(arms.iter().map(|(_, branch)| *branch));
-                stack.extend(*default);
-            } else {
-                expr.push_inputs(&mut stack);
-            }
+            expr.push_inputs(&mut stack);
             for source in stack.drain(..) {
                 if source >= index {
                     return Err(format!(
@@ -103,8 +98,6 @@ impl Module {
                 }
             }
         }
-        // Check statement operands before the builder creates any
-        // implicit casts or register holds. These IDs are client-local.
         let mut statements: Vec<_> = self.processes.iter().flat_map(|p| &p.statements).collect();
         while let Some(stmt) = statements.pop() {
             match stmt {
@@ -290,8 +283,6 @@ pub enum Expr {
     Unary(Width, String, Id),
     /// Explicit result width, operands already sized.
     Binary(Width, String, Id, Id),
-    /// Checked generator width, implicit operand extension or truncation.
-    Infix(Width, String, Id, Id),
     Mux(Width, Id, Id, Id),
     Slice(Width, Id, Width),
     Resize(Width, Id),
@@ -310,7 +301,6 @@ impl Expr {
             | Literal(w, ..)
             | Unary(w, ..)
             | Binary(w, ..)
-            | Infix(w, ..)
             | Mux(w, ..)
             | Slice(w, ..)
             | Resize(w, ..)
@@ -321,23 +311,18 @@ impl Expr {
         }
     }
 
-    /// Operands in reverse evaluation order. A grouped case generates one
-    /// selector and one arm use per label, even for equal branch values.
-    pub(crate) fn push_inputs(&self, stack: &mut Vec<Id>) {
+    fn push_inputs(&self, stack: &mut Vec<Id>) {
         use Expr::*;
         match self {
             Signal(..) | Literal(..) => (),
             Unary(_, _, x) | Resize(_, x) | Slice(_, x, _) | MemoryRead(_, _, x) => stack.push(*x),
-            Binary(_, _, a, b) | Infix(_, _, a, b) => stack.extend([*b, *a]),
+            Binary(_, _, a, b) => stack.extend([*b, *a]),
             Mux(_, c, a, b) => stack.extend([*b, *a, *c]),
             Concat(_, inputs) | AndInverter(_, inputs, _) => stack.extend(inputs.iter().rev()),
             Case(_, selector, arms, default) => {
+                stack.push(*selector);
+                stack.extend(arms.iter().map(|(_, branch)| *branch));
                 stack.extend(*default);
-                for (keys, branch) in arms {
-                    for _ in keys {
-                        stack.extend([*branch, *selector]);
-                    }
-                }
             }
         }
     }

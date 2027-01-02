@@ -2,10 +2,9 @@
 
 Build typed hardware in Rust and emit replayable FIRRTL. A frontend supplies the
 elaborated module definitions, ports, operations, registers and memories. The
-builder validates the hierarchy, resolves bindings, sizes arithmetic and emits
-the circuit with its source locations. Both the fixed-width Rust API and the
-ordered v2 API produce typed operations and share one FIRRTL 7.0.0 writer.
-CIRCT lowers the resulting FIRRTL to HW, Comb and Seq.
+builder validates the hierarchy, resolves types and widths, and emits
+FIRRTL 7.0.0 with source locations. CIRCT lowers that text to HW, Comb and Seq.
+Rust and foreign clients use the same ordered v2 operations.
 
 ## Run the byte adder
 
@@ -19,18 +18,30 @@ cargo run --locked --quiet -p circt-builder --example add > ByteAdder.fir
 The example creates two eight-bit inputs and a nine-bit output.
 
 ```rust
-use circt_builder::{Circuit, Direction, Expr, Module};
+use circt_builder::{Circuit, Module, Operation, Type};
 
 fn main() -> Result<(), String> {
     let mut adder = Module::new("ByteAdder");
-    adder.port("a", Direction::In, 8);
-    adder.port("b", Direction::In, 8);
-    adder.port("sum", Direction::Out, 9);
-
-    let a = adder.expr(Expr::Signal(8, "a".into()));
-    let b = adder.expr(Expr::Signal(8, "b".into()));
-    let sum = adder.infix("+", a, b)?;
-    adder.connect("sum", sum);
+    let byte = Type::Uint { width: Some(8) };
+    let a = adder.item(Operation::Input {
+        name: "a".into(),
+        r#type: byte.clone(),
+    });
+    let b = adder.item(Operation::Input {
+        name: "b".into(),
+        r#type: byte,
+    });
+    let q = adder.item(Operation::Output {
+        name: "sum".into(),
+        r#type: Type::Uint { width: None },
+    });
+    let sum = adder.item(Operation::Prim {
+        name: "add".into(),
+        args: vec![a, b],
+        params: vec![],
+        signed: false,
+    });
+    adder.connect(q, sum);
 
     let emission = Circuit::new("ByteAdder", vec![adder]).emit()?;
     print!("{}", emission.firrtl);
@@ -38,9 +49,9 @@ fn main() -> Result<(), String> {
 }
 ```
 
-`Module::infix` infers a nine-bit addition, preserving the carry when the inputs
-sum to 256 or more. Change the output width to eight and compare the emitted
-connection. The builder now selects bits 7 through 0 when assigning the result.
+The `add` operation infers a nine-bit sum. The output receives that type
+from the connection. Use `add_wrap` instead to discard the carry and infer
+an eight-bit sum.
 
 Use the repository's pinned `firtool` to inspect the lowered hardware.
 
@@ -53,40 +64,29 @@ nine-bit values.
 
 ## Writing another frontend
 
-- Each expression ID refers to an earlier operation in its own module. Reuse
-  an ID to share an expression. `Module::validate_expressions` checks widths,
-  references and roots independently of emission.
-- Use `Module::infix` when the language requests width inference. Use
-  `Expr::Binary` for an explicitly sized result. Literal values are decimal
-  strings so wide integers survive a foreign-language boundary.
-- For parameterized generators pass child-first definitions to
-  `Hierarchy::names` (the `specialize` request for foreign clients). Each child
-  maps an instance name to a preceding definition index. Only colliding base
-  names need suffixes. The selected top keeps its public name. Signatures
-  include the generator identity, parameters sorted by name, memory contents
-  and the specialized child symbols in declaration order.
-- Pass the top symbol and all module definitions to `Circuit::new`. The
-  returned `Emission` includes FIRRTL, referenced source filenames and latch
-  labels. Attach a relative filename and line to an assignment's `origin`
-  when the generator has source information.
-- To inspect the normalized graph before emission, call
-  `let (graph, latches) = circuit.into_typed()?;`. The returned
-  `typed::Circuit` can be serialized and replayed by a v2 client. Preserve
-  the separate latch labels if the original circuit used transparent holds.
-  A direct v2 request requires explicit state.
-- Foreign callers can submit either complete input through the native
-  `build` operation. Large fixed-width hierarchies can send children first
-  and reuse their interfaces. The writer consumes one normalized module at
-  a time. See [the API tests](tests/build.rs) for the Rust and batched forms
-  of the same circuit and [the conversion tests](tests/normalize.rs) for
-  replay, inferred latch labels and memory semantics.
-- Use `emit_wrapper` to declare the fixed integer and clock interfaces of an
-  existing module. The native design's `wrap` operation derives these types
-  from verified hardware and links the implementation.
+- Resolve parameters and stable module names in the generator. Submit
+  each specialized module once, before its parents. A reusable subexpression
+  needs just one item and can have many indexed references.
+- Use `Circuit::new` with the top symbol and module definitions. Its
+  `emit` method returns an `Emission` with annotated FIRRTL, referenced
+  files and latch labels. Attach a `loc` pair of filename and line to
+  generator declarations and connections.
+- Use the [typed schema](https://github.com/circtio/circt-contracts/blob/main/schemas/construction-v2.schema.json)
+  for the same circuit over the C ABI. Large designs can send child-first
+  groups, passing only the interfaces needed by each new group. See the
+  [API guide](../../ABI.md#migration-and-batching) and
+  [batch tests](tests/construction.rs).
+- Declare transparent holds with `{"kind":"latch","signal":"q"}` in
+  the module's `annotations`. The compiler validates feedback throughout
+  the hierarchy whenever a latch is declared.
+- The native design's `wrap` operation links a typed wrapper to verified
+  hardware and checks its fixed integer and clock interfaces. Optional
+  instance `parameters` assert existing integer bindings. Regular typed
+  instances name a specialized module directly.
 
 ## Typed construction v2
 
-Use `typed::Circuit` to express a generator that needs inference, flipped
+Use `Circuit` to express a generator that needs inference, flipped
 bundles, vectors, selectable instances or clocked checks. One circuit
 contains ordered module definitions. Each module owns an `items` array.
 An item such as a port, operation, register, memory port or instance
@@ -106,10 +106,9 @@ in declaration and vector-index order. Presets supply power-on values.
 A clocked or asynchronous reset still uses the register’s `init` value.
 A memory bank’s optional `initial` holds exactly one word per address.
 Use images for small tables. The compiler emits constant vectors for ROMs
-and individual registers for writable images supplied to `Memory`.
-The fixed-width adapter preserves a packed RAM image as a single vector
-register with its original power-on metadata. Banks without an image
-remain FIRRTL memories. Port names preserve numeric write priority across
+and a single vector register with packed startup metadata for writable
+images. Banks without an image remain FIRRTL memories. A bank with no
+active ports is validated and omitted from the emitted hardware. Port names preserve numeric write priority across
 ten or more writers.
 
 To retain a specialized integer binding through HW lowering, add a

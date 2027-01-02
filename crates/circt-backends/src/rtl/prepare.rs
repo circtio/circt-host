@@ -130,19 +130,8 @@ impl Prepare {
             }
             (normalize::read(tools, Path::new(output))?, stage)
         } else {
-            let mut passes = Vec::new();
-            let (text, more) = if self.stub_modules.is_empty() {
-                normalize::normalize_text(tools, Path::new(input), text, &[])?
-            } else {
-                // Remove unsupported bodies before asking LLHD to lower them.
-                let stubbed = stubs::apply(tools, &text, &self.stub_modules)?;
-                passes.push("stub-modules".into());
-                let tmp =
-                    tempfile::NamedTempFile::new_in(&self.work_dir).map_err(|e| e.to_string())?;
-                write(tmp.path(), &stubbed)?;
-                normalize::normalize_text(tools, tmp.path(), stubbed, &[])?
-            };
-            passes.extend(more);
+            let (text, passes) =
+                normalize::normalize_input(tools, Path::new(input), text, &[], &self.stub_modules)?;
             let mut stage = Stage::completed("circt-normalize", output);
             stage.passes = Some(passes);
             (text, stage)

@@ -66,3 +66,28 @@ fn rejects_ambiguous_or_unsafe_extensions() {
         assert!(build(g).is_err(), "accepted {path}");
     }
 }
+
+#[test]
+fn decimal_metadata_round_trips_through_the_host_byte_boundary() {
+    let mut graph = design();
+    graph["modules"][1]["tests"] = json!([{
+        "kind":"simulation","name":"Smoke","params":{"inputs":[1,{"weight":1.5}]}
+    }]);
+    graph["modules"][0]["external"]["parameters"]["GAIN"] = json!(-0.125);
+    graph["modules"][0]["external"]["parameters"]["WIDE"] =
+        json!({"integer":"1208925819614629174706176"});
+    graph["modules"][1]["objects"][0]["fields"]["scale"] = json!({"kind":"double","value":2.25});
+    let bytes = serde_json::to_vec(&graph).unwrap();
+    let text = build(graph).unwrap();
+    let data: Value = serde_json::from_slice(&circt_builder::build_bytes(&bytes).unwrap()).unwrap();
+    assert_eq!(text, data);
+    let source = text["firrtl"].as_str().unwrap();
+    for expected in [
+        "weight = 1.5",
+        "parameter GAIN = -0.125",
+        "parameter WIDE = 1208925819614629174706176",
+        "Double(2.25)",
+    ] {
+        assert!(source.contains(expected), "{expected}: {source}");
+    }
+}

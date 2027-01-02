@@ -20,7 +20,7 @@ enum Target {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
-    circuit: builder::typed::Circuit,
+    circuit: builder::Circuit,
     target: Target,
     bound: Option<u32>,
 }
@@ -31,8 +31,8 @@ fn run(tool: &str, args: &[&str], input: &str) -> Result<String, String> {
     String::from_utf8(result).map_err(|e| e.to_string())
 }
 
-fn dynamic_log(body: &[builder::typed::Statement]) -> bool {
-    use builder::typed::Action;
+fn dynamic_log(body: &[builder::Statement]) -> bool {
+    use builder::Action;
     body.iter().any(|s| match &s.action {
         Action::Verify { file_args, .. } => !file_args.is_empty(),
         Action::Layer { body, .. } => dynamic_log(body),
@@ -60,6 +60,7 @@ pub(super) fn export(tools: &Toolchain, value: Value) -> Result<Value, String> {
     let generated = circuit.emit()?;
     // Restore bindings, ROM images and power-on data in the same worker
     // used by compilation and replay, before any RTL or formal lowering.
+    let latches = !generated.latches.is_empty();
     let metadata = generated.firrtl.contains("circt_rb_");
     let past = generated.firrtl.contains("intrinsic(circt_ltl_past");
     let format = match target {
@@ -70,7 +71,7 @@ pub(super) fn export(tools: &Toolchain, value: Value) -> Result<Value, String> {
         | Target::Formal
         | Target::Bmc
         | Target::VerilogMlir => "--ir-hw",
-        Target::SystemVerilog if metadata || past => "--ir-hw",
+        Target::SystemVerilog if metadata || past || latches => "--ir-hw",
         Target::SystemVerilog => "--verilog",
     };
     let mut flags = vec![
@@ -91,7 +92,12 @@ pub(super) fn export(tools: &Toolchain, value: Value) -> Result<Value, String> {
     if keep_strings {
         flags.push("--disable-opt");
     }
-    let mut output = run("firtool", &flags, &generated.firrtl)?;
+    let mut output = if latches && format == "--ir-hw" {
+        let design = Design::from_firrtl(tools, &generated.firrtl, Some(&top), true)?;
+        String::from_utf8(design.mlir().to_vec()).map_err(|e| e.to_string())?
+    } else {
+        run("firtool", &flags, &generated.firrtl)?
+    };
     if metadata && format == "--ir-hw" {
         let bytes = tools.restore_firrtl_attributes(output.as_bytes())?;
         let bytes = if matches!(

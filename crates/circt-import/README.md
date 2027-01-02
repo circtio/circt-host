@@ -19,7 +19,7 @@ inspection need no Python packages. The examples below run from the
 Use the local `circt-core` crate with its default `import` feature.
 
 ```rust
-use circt_core::{builder::Circuit, import, raise, Context, Input};
+use circt_core::{import, raise, Context, Input};
 
 fn main() -> Result<(), String> {
     let bin = std::env::var_os("CIRCT_HOST_BIN").ok_or("Missing worker directory")?;
@@ -46,16 +46,15 @@ fn main() -> Result<(), String> {
         let plan = raise::hw::raise(module)?;
         assert!(plan.missing_outputs.is_empty());
     }
-    let circuit = Circuit::new(design.top(), modules);
-    let rebuilt = ctx.compile(Input::Builder(circuit), None, false)?;
-    assert_eq!(rebuilt.interface()[0].width, 7);
+    let replay = ctx.compile(Input::Mlir(design.bytecode()), Some(design.top()), false)?;
+    assert_eq!(replay.interface()[0].width, 7);
     Ok(())
 }
 ```
 
 ## From a C client
 
-Use [ABI 1](../../ABI.md) to create a context and check `capabilities`
+Use [ABI 2](../../ABI.md) to create a context and check `capabilities`
 with `{}`. The following JSON blocks are payloads for `circtio_request`.
 Check the status before decoding each reply and release every nonzero
 handle. Use integer-aware JSON readers for wide constants. Builder
@@ -107,17 +106,17 @@ Send `import.compile_verilog` to the context with the same width.
    `CIRCTIO_MLIR`. For FIRRTL, compile the original text with
    `CIRCTIO_FIRRTL` instead.
 2. Request `modules` on the **design** with an empty payload. The reply
-   is an array of typed builder modules. Edit this array for the fixed
-   design. Both ports of `Word` now have numeric width 7.
+   contains the fixed hardware projections. Both ports of `Word`
+   now have numeric width 7.
 3. To recover printable hardware structure, request `raise.hw` on the
    **context** with a `module` field containing one of the module objects.
    Check `missing_outputs`. To get the modules and plans together from
    saved hardware, send `import.hw` with `top` set to `"Word"` and `mlir`
    set to the base64-encoded bytecode. Pair `modules[i]` with `plans[i]`.
-4. Serialize only `top` and the `modules` array as a
-   [construction batch](https://github.com/circtio/circt-contracts/blob/main/schemas/construction.schema.json).
-   Pass the batch to `circtio_compile` with `CIRCTIO_BUILDER` to get a
-   new design. The `build` context request returns FIRRTL for inspection.
+4. Use those plans to print editable source, then elaborate that source
+   in its frontend. Compile the resulting [typed circuit](../circt-builder/README.md)
+   with `CIRCTIO_BUILDER`. To replay the imported design directly, send
+   the saved bytecode to `CIRCTIO_MLIR`.
 
 Check both designs with the [session example](../../test/session.c).
 Request `build-model` with `{"backend":"interpreter","target":"native"}`
@@ -178,8 +177,8 @@ wide instances such as the ao486 CPU. Use `--infer-clock-ports` in
   memories, hierarchy and source locations. Elaborated Chisel has a fixed
   configuration. Parameter overrides, unsupported declarations and
   missing tops are errors. `raise.firrtl` accepts a pre-inspected `root`.
-* [Hardware](../circt-raise/src/hw/mod.rs) operates on the same
-  `circt_builder::Module` graph used by the builder. `raise.hw` accepts
+* [Hardware](../circt-raise/src/hw/mod.rs) takes
+  `circt_projection::Module` values from verified designs. `raise.hw` accepts
   a `module` and optional `hints` for port directions and register resets.
   Plans recover clocked next values, reset guards, memory channels,
   structural connections, temporary wires and missing drivers.

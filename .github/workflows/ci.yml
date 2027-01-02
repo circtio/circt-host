@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, codex/unified-typed-builder, codex/chisel-parity, codex/native-core]
+    branches: [main, codex/single-ruby-elaboration, codex/unified-typed-builder, codex/chisel-parity, codex/native-core]
   pull_request:
   workflow_dispatch:
 
