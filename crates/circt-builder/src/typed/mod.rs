@@ -19,7 +19,7 @@ pub use extensions::{
 use indexmap::{IndexMap, IndexSet};
 pub use properties::{Metadata, Property, PropertyAssertion, PropertyOp};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 pub use types::{Field, Type};
 
 pub const FORMAT: &str = "circt.construction.v2";
@@ -342,7 +342,31 @@ pub(crate) fn header(top: &str, annotations: &[impl Serialize]) -> Result<String
     Ok(out)
 }
 
+#[derive(PartialEq)]
+enum MemoryAccess {
+    ReadOnly,
+    Writable,
+}
+
 impl Module {
+    // A read can precede the first write. Both the FIRRTL declaration and
+    // its annotations need to know which banks have a writer ahead of time.
+    fn memory_access(&self) -> HashMap<Id, MemoryAccess> {
+        let mut access = HashMap::new();
+        for item in &self.items {
+            match item.operation {
+                Operation::Write { memory, .. } => {
+                    access.insert(memory, MemoryAccess::Writable);
+                }
+                Operation::Read { memory, .. } => {
+                    access.entry(memory).or_insert(MemoryAccess::ReadOnly);
+                }
+                _ => (),
+            }
+        }
+        access
+    }
+
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
@@ -404,7 +428,8 @@ impl<'a> Compilation<'a> {
         if !self.body.is_empty() {
             self.body.push('\n');
         }
-        module.emit_annotations(self.top, &mut self.annotations, &mut self.latches)?;
+        let access = module.memory_access();
+        module.emit_annotations(self.top, &mut self.annotations, &mut self.latches, &access)?;
         module.resolve_properties(self.top)?;
         module.infer(
             &mut self.interfaces,
@@ -417,6 +442,7 @@ impl<'a> Compilation<'a> {
                 &self.interfaces,
                 &mut self.body,
                 &mut self.files,
+                access,
             )
             .map_err(|e| format!("{}: {e}", module.name))?;
         self.names.insert(module.name.clone());

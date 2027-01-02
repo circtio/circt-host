@@ -37,6 +37,7 @@ struct Scope<'a> {
     reserved: HashSet<String>,
     uses: inline::Uses,
     banks: indexmap::IndexMap<Id, memory::Bank<'a>>,
+    access: HashMap<Id, MemoryAccess>,
     domains: HashSet<String>,
     associations: IndexMap<Id, Vec<String>>,
     split_inputs: IndexMap<String, String>,
@@ -693,6 +694,7 @@ impl Module {
         interfaces: &IndexMap<String, Type>,
         out: &mut String,
         files: &mut IndexSet<String>,
+        access: HashMap<Id, MemoryAccess>,
     ) -> Result<()> {
         let public = if self.external.is_some() {
             if self.name == top || self.public {
@@ -715,6 +717,7 @@ impl Module {
             values: Vec::with_capacity(self.items.len()),
             reserved: inline::reserved(&self.items),
             uses: inline::Uses::count(self),
+            access,
             ..Scope::default()
         };
         let mut ports = String::new();

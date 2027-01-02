@@ -12,6 +12,7 @@ pub(super) struct Bank<'a> {
     sync: bool,
     mode: ReadUnderWrite,
     image: Option<(&'a Type, &'a [String])>,
+    rom: bool,
     reads: Vec<Port>,
     writes: Vec<Port>,
 }
@@ -37,7 +38,11 @@ impl Bank<'_> {
     }
 
     fn registered(&self) -> bool {
-        self.sync && (self.image.is_some() || self.mode != ReadUnderWrite::Undefined)
+        self.sync && (self.vector() || self.mode != ReadUnderWrite::Undefined)
+    }
+
+    fn vector(&self) -> bool {
+        self.rom || self.image.is_some()
     }
 }
 
@@ -88,6 +93,7 @@ impl<'a> Scope<'a> {
                         sync: *sync,
                         mode: *read_under_write,
                         image,
+                        rom: self.access.get(&id) == Some(&MemoryAccess::ReadOnly),
                         reads: vec![],
                         writes: vec![],
                     },
@@ -145,7 +151,7 @@ impl<'a> Scope<'a> {
 
     pub(super) fn emit_banks(&self, out: &mut String) -> Result<()> {
         for bank in self.banks.values() {
-            if bank.unused() || bank.image.is_some() {
+            if bank.unused() || bank.vector() {
                 continue;
             }
             let latency = u8::from(bank.sync && !bank.registered());
@@ -222,6 +228,17 @@ impl<'a> Scope<'a> {
             }
             if let Some((element, words)) = bank.image {
                 self.emit_image(bank, element, words, out)?;
+            } else if bank.rom {
+                // A writerless FIRRTL mem folds to constant zero before a
+                // simulator can load it. Preserve one named, uninitialized
+                // vector. CIRCT lowers it to the same zero image in two-state
+                // hardware without emitting one connect per word.
+                let (name, ty, loc, depth) = (&bank.name, &bank.ty, &bank.loc, bank.depth);
+                writeln!(
+                    out,
+                    "    wire {name}: {ty}[{depth}]{loc}\n    invalidate {name}{loc}"
+                )
+                .unwrap();
             }
             for (prefix, ports) in [("r", &bank.reads), ("w", &bank.writes)] {
                 for (i, p) in ports.iter().enumerate() {
@@ -230,7 +247,7 @@ impl<'a> Scope<'a> {
                     let en = self.source(p.enable)?;
                     let addr = self.source(p.addr)?;
                     let clk = self.source(p.clock)?;
-                    if bank.image.is_none() {
+                    if !bank.vector() {
                         for (field, value) in [("addr", addr), ("clk", clk), ("en", en)] {
                             writeln!(out, "    connect {target}.{field}, {value}{loc}").unwrap();
                         }
@@ -240,7 +257,7 @@ impl<'a> Scope<'a> {
                     if prefix == "w" {
                         writeln!(out,"    connect {target}.mask, UInt<1>(1){loc}\n    connect {target}.data, {}{loc}",p.data).unwrap();
                     } else {
-                        let mut data = if bank.image.is_some() {
+                        let mut data = if bank.vector() {
                             format!("{}[{addr}]", bank.name)
                         } else {
                             format!("{target}.data")

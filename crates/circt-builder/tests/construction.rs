@@ -162,9 +162,26 @@ fn packed_ram_images_are_single_presets_and_rom_metadata_survives_replay() {
     assert!(ram.contains("reg bank: UInt<5>[3], clk"));
     assert!(ram.contains("connect bank[addr], d"));
     req["modules"][0]["items"].as_array_mut().unwrap().pop();
-    let rom = build(req).unwrap()["firrtl"].as_str().unwrap().to_owned();
+    let rom = build(req.clone()).unwrap()["firrtl"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     assert!(rom.contains("circt_rb_rom_v1_bank"));
     assert!(rom.contains("connect bank[2], UInt<5>(27)"));
+
+    let bank = &mut req["modules"][0]["items"][5];
+    bank.as_object_mut().unwrap().remove("initial");
+    bank["depth"] = json!(32768);
+    req["modules"][0]["items"][1]["type"]["width"] = json!(15);
+    for sync in [false, true] {
+        req["modules"][0]["items"][5]["sync"] = json!(sync);
+        let result = build(req.clone()).unwrap();
+        let fir = result["firrtl"].as_str().unwrap();
+        assert!(fir.len() < 4096);
+        assert!(fir.contains("circt_rb_rom_v1_bank"), "{fir}");
+        assert!(fir.contains("wire bank: UInt<5>[32768]"));
+        assert_eq!(fir.contains("reg "), sync);
+    }
 }
 
 #[test]

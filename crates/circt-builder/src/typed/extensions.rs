@@ -215,6 +215,7 @@ impl Module {
         top: &str,
         annotations: &mut Vec<EmittedAnnotation>,
         latches: &mut Vec<String>,
+        access: &HashMap<Id, MemoryAccess>,
     ) -> Result<()> {
         use EmittedAnnotation as Attr;
         let target = format!("~{top}|{}", self.name);
@@ -229,20 +230,6 @@ impl Module {
                     name: format!("{}.sv", self.name),
                     text: text.clone(),
                 });
-            }
-        }
-        // Parameterized RTL can leave an alternate implementation's bank
-        // unconnected. Emit metadata only for storage with physical ports.
-        let mut writable = std::collections::HashMap::new();
-        for item in &self.items {
-            match item.operation {
-                Operation::Write { memory, .. } => {
-                    writable.insert(memory, true);
-                }
-                Operation::Read { memory, .. } => {
-                    writable.entry(memory).or_insert(false);
-                }
-                _ => (),
             }
         }
         for (id, item) in self.items.iter().enumerate() {
@@ -261,22 +248,29 @@ impl Module {
                     name,
                     r#type,
                     depth,
-                    initial: Some(words),
+                    initial,
                     ..
                 } => {
-                    if words.len() != *depth as usize {
-                        return Err(format!("Expected {depth} words for memory {name}"));
-                    }
-                    let Some(&written) = writable.get(&id) else {
-                        for word in words {
-                            r#type.literal(word)?;
+                    let ports = access.get(&id);
+                    if let Some(words) = initial {
+                        if words.len() != *depth as usize {
+                            return Err(format!("Expected {depth} words for memory {name}"));
                         }
-                        continue;
-                    };
-                    if written {
-                        let description = presets::image(r#type, words)?;
-                        Attr::preserve(annotations, &target, name, description)?;
-                    } else if *depth > 1 {
+                        match ports {
+                            Some(MemoryAccess::Writable) => {
+                                let description = presets::image(r#type, words)?;
+                                Attr::preserve(annotations, &target, name, description)?;
+                            }
+                            // An unused alternative still needs valid data.
+                            None => {
+                                for word in words {
+                                    r#type.literal(word)?;
+                                }
+                            }
+                            _ => (),
+                        }
+                    }
+                    if ports == Some(&MemoryAccess::ReadOnly) && *depth > 1 {
                         Attr::preserve(
                             annotations,
                             &target,
