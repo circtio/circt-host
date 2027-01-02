@@ -1,6 +1,5 @@
-//! FIRRTL has a single location for a bundle or vector port. Lowering
-//! copies that location onto every leaf and can fold away the connects.
-//! Preserve each explicitly driven leaf on the resulting HW port.
+//! FIRRTL lowering can fold away a connect even for scalar outputs.
+//! Keep the assignment site alongside the declaration on each HW port.
 use crate::{bytes, ir::*, rewrite::Rewriter, sys::*, Result};
 use std::collections::HashMap;
 use std::mem::MaybeUninit;
@@ -19,11 +18,24 @@ impl PortSites {
         };
         let mut sites = Sites::new();
         let names = elements(module.require("portNames")?)?;
-        for (value, name) in body.args().zip(names) {
-            // Only walk aggregate port use lists. Avoid scanning the body of
-            // large modules with scalar interfaces or expanding unused lanes.
+        let dirs = module.require("portDirections")?;
+        // SAFETY: Check the attribute kind and length before accessing it
+        // by port index. All the attributes share the module's context.
+        if !unsafe {
+            mlirAttributeIsADenseBoolArray(dirs)
+                && mlirDenseArrayGetNumElements(dirs) == names.len() as isize
+        } {
+            return Err("Inconsistent FIRRTL port directions".into());
+        }
+        for (i, (value, name)) in body.args().zip(names).enumerate() {
             let ty = value.ty();
-            if !unsafe { firrtlTypeIsABundle(ty) || firrtlTypeIsAVector(ty) } {
+            // Skip high fan-out inputs such as clocks. Input aggregates
+            // can still contain flipped, driven leaves.
+            if !unsafe {
+                mlirDenseBoolArrayGetElement(dirs, i as isize)
+                    || firrtlTypeIsABundle(ty)
+                    || firrtlTypeIsAVector(ty)
+            } {
                 continue;
             }
             let mut stack = vec![(value, attribute(name))];
@@ -152,5 +164,43 @@ fn bundle_field(ty: MlirType, i: usize) -> Result<FIRRTLBundleField> {
             return Err("Invalid FIRRTL bundle field".into());
         }
         Ok(item.assume_init())
+    }
+}
+
+#[test]
+fn scalar_outputs_keep_their_own_assignments_when_a_value_is_shared() {
+    let context = crate::Context::new().unwrap();
+    let source = br#"firrtl.circuit "Assignments" {
+      firrtl.module @Assignments(in %a: !firrtl.uint<1> loc("pins.rb":1:1),
+                                 out %p: !firrtl.uint<1> loc("pins.rb":2:1),
+                                 out %q: !firrtl.uint<1> loc("pins.rb":3:1)) {
+        %v = firrtl.not %a : (!firrtl.uint<1>) -> !firrtl.uint<1> loc("logic.rb":8:1)
+        firrtl.matchingconnect %p, %v : !firrtl.uint<1> loc("logic.rb":9:1)
+        firrtl.matchingconnect %q, %v : !firrtl.uint<1> loc("logic.rb":11:1)
+      }
+    }"#;
+    let bytes = context
+        .parse(source.to_vec())
+        .unwrap()
+        .lower_firrtl_with_ports(true)
+        .unwrap();
+    let lowered = context.parse(bytes).unwrap();
+    let module = definitions(lowered.op()).next().unwrap();
+    let locs = elements(module.require("result_locs").unwrap()).unwrap();
+    assert_eq!(locs.len(), 2);
+    for (loc, (declaration, assignment)) in locs.zip([(2, 9), (3, 11)]) {
+        // SAFETY: the verified result location belongs to the live module.
+        let text = unsafe {
+            assert!(mlirAttributeIsALocation(loc));
+            String::from_utf8(loc_text(mlirLocationFromAttribute(loc))).unwrap()
+        };
+        assert!(
+            text.contains(&format!(r#""pins.rb":{declaration}:1"#)),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!(r#""logic.rb":{assignment}:1"#)),
+            "{text}"
+        );
     }
 }
