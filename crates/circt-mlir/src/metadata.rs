@@ -86,8 +86,15 @@ impl Module<'_> {
                 }
             }
         }
-        // Every instantiation of a specialized module shares one binding.
-        for op in instances {
+        // firtool emits each formal harness beside the module definitions.
+        // Its DUT must receive the same bindings as hardware instantiations.
+        let formal_instances = self
+            .op()
+            .operations()
+            .filter(|op| op.is("verif.formal"))
+            .flat_map(Op::operations)
+            .filter(|op| op.is("hw.instance"));
+        for op in instances.into_iter().chain(formal_instances) {
             if let Some(&values) = parameters.get(&op.name("moduleName")?) {
                 op.set_attr("parameters", values);
             }
